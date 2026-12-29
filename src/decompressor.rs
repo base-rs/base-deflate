@@ -120,13 +120,24 @@ impl Decompressor {
         input: &[u8],
         output: &mut [MaybeUninit<u8>],
     ) -> Result<Progress, DecompressError> {
+        // Without a limit, the call is the engine's alone.
+        match self.options.size_limit {
+            None => self.decompress_unlimited(input, output),
+            Some(size_limit) => self.decompress_limited(size_limit, input, output),
+        }
+    }
+
+    /// Decompresses without writing past `size_limit`.
+    #[inline(never)]
+    fn decompress_limited(
+        &mut self,
+        size_limit: u64,
+        input: &[u8],
+        output: &mut [MaybeUninit<u8>],
+    ) -> Result<Progress, DecompressError> {
         if self.limit_passed {
             return Err(DecompressError::SizeLimit);
         }
-        let Some(size_limit) = self.options.size_limit else {
-            return self.decompress_unlimited(input, output);
-        };
-
         // The engine is offered no more room than the limit leaves, and when that fills, one byte
         // of the decompressor's own says whether more output follows.
         let room = size_limit.saturating_sub(self.total_written_size() - self.limit_start);
@@ -150,6 +161,7 @@ impl Decompressor {
         Ok(progress)
     }
 
+    #[inline(always)]
     fn decompress_unlimited(
         &mut self,
         input: &[u8],

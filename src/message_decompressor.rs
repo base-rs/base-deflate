@@ -223,6 +223,7 @@ impl MessageDecompressor {
 
     /// Decompresses `data` into the rest of `output`, and returns the bytes of it read, all of
     /// them unless `output` filled first.
+    #[inline(always)]
     fn feed(
         &mut self,
         mut data: &[u8],
