@@ -5,7 +5,7 @@
 
 use core::mem::MaybeUninit;
 
-use crate::deflate::{self, DeflateStream};
+use crate::deflate::{self, DeflateConfig, DeflateStream};
 use crate::{
     CompressError, CompressorOptions, DeflateFlush, Flush, OptionsError, Progress, ReturnCode,
 };
@@ -37,13 +37,23 @@ impl core::fmt::Debug for Compressor {
 impl Compressor {
     /// Makes a compressor, or says which option is invalid.
     pub fn new(options: CompressorOptions) -> Result<Self, OptionsError> {
-        let config = options.config()?;
-        Ok(Self {
+        Ok(Self::with_config(options, options.config()?))
+    }
+
+    /// Makes a compressor whose engine has `config`, made from `options`.
+    pub(crate) fn with_config(options: CompressorOptions, config: DeflateConfig) -> Self {
+        Self {
             stream: deflate::init(config),
             options,
             last_flush: Flush::None,
             ended: false,
-        })
+        }
+    }
+
+    /// The size of the compressor's one allocation, which holds its state, window, hash table and
+    /// buffers.
+    pub fn allocation_size(&self) -> usize {
+        self.stream.state.allocation_size()
     }
 
     /// The options the compressor was made with.
@@ -64,9 +74,38 @@ impl Compressor {
     /// Starts a new stream with the same options, keeping the allocation.
     pub fn reset(&mut self) {
         deflate::reset(&mut self.stream);
-        self.stream.flush_emitted = false;
-        self.last_flush = Flush::None;
+        self.clear_flush();
         self.ended = false;
+    }
+
+    /// Starts a new stream with new options in the same allocation, or returns
+    /// [`OptionsError::Allocation`] when they need a larger one than `new` made, keeping the
+    /// stream as it was. Any format, level or strategy fits, and any window, memory level and
+    /// hash table no larger than the allocation's.
+    pub fn reset_with(&mut self, options: CompressorOptions) -> Result<(), OptionsError> {
+        self.reset_with_config(options, options.config()?)
+    }
+
+    pub(crate) fn reset_with_config(
+        &mut self,
+        options: CompressorOptions,
+        config: DeflateConfig,
+    ) -> Result<(), OptionsError> {
+        if !deflate::reinit(&mut self.stream, config) {
+            return Err(OptionsError::Allocation);
+        }
+        self.options = options;
+        self.clear_flush();
+        self.ended = false;
+        Ok(())
+    }
+
+    /// Forgets the last flush, so that the next call's flush is written whatever came before: a
+    /// message's sync flush, even when the message is empty and follows another.
+    pub(crate) fn clear_flush(&mut self) {
+        self.stream.flush_emitted = false;
+        self.stream.state.forget_last_flush();
+        self.last_flush = Flush::None;
     }
 
     /// The input read since `new` or the last reset.

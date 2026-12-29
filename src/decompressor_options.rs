@@ -15,6 +15,11 @@ pub struct DecompressorOptions {
     /// The largest window a stream may use, `1 << window_bits` bytes: 8 to 15, where 8 runs as 9,
     /// since zlib compresses a raw stream asked for 8 with 9. Default: 15.
     pub window_bits: u8,
+    /// The most output a stream may have, from `new` or the last reset, or with a
+    /// [`MessageDecompressor`](crate::MessageDecompressor) a message: past it, decompressing returns
+    /// [`DecompressError::SizeLimit`](crate::DecompressError::SizeLimit), having written nothing
+    /// beyond it. Default: `None`, no limit.
+    pub size_limit: Option<u64>,
 }
 
 impl Default for DecompressorOptions {
@@ -22,6 +27,7 @@ impl Default for DecompressorOptions {
         Self {
             format: Format::Zlib,
             window_bits: 15,
+            size_limit: None,
         }
     }
 }

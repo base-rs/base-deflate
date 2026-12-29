@@ -1,0 +1,170 @@
+//! Compresses whole messages.
+
+use core::mem::MaybeUninit;
+
+use crate::{
+    CompressError, Compressor, CompressorOptions, Flush, MessageEnd, Messages, OptionsError, Tail,
+};
+
+/// Compresses a whole message per call, framed as its [`Messages`] say: WebSocket's
+/// `permessage-deflate`, or one-shot payloads such as precompressed HTTP assets.
+///
+/// It is a [`Compressor`] that takes no flushes: `new` makes the one allocation, and no later call
+/// allocates.
+#[derive(Debug)]
+pub struct MessageCompressor {
+    compressor: Compressor,
+    messages: Messages,
+    /// Whether the next message starts from a reset stream.
+    reset_pending: bool,
+}
+
+impl MessageCompressor {
+    /// Makes a message compressor, or says which option is invalid.
+    pub fn new(options: CompressorOptions, messages: Messages) -> Result<Self, OptionsError> {
+        let config = options.config()?;
+        messages.check(options.format)?;
+        Ok(Self {
+            compressor: Compressor::with_config(options, Self::config_for(config, messages)),
+            messages,
+            reset_pending: false,
+        })
+    }
+
+    fn config_for(
+        mut config: crate::deflate::DeflateConfig,
+        messages: Messages,
+    ) -> crate::deflate::DeflateConfig {
+        config.omit_sync_flush_tail = messages.end == MessageEnd::SyncFlush(Tail::Omit);
+        config
+    }
+
+    /// The options the compressor was made with.
+    pub fn options(&self) -> &CompressorOptions {
+        self.compressor.options()
+    }
+
+    /// How the messages are framed.
+    pub fn messages(&self) -> &Messages {
+        &self.messages
+    }
+
+    /// The size of the compressor's one allocation.
+    pub fn allocation_size(&self) -> usize {
+        self.compressor.allocation_size()
+    }
+
+    /// The room that [`MessageCompressor::compress_message`] needs for a message of
+    /// `input_size` bytes, whatever messages came before.
+    pub fn bound(&self, input_size: usize) -> usize {
+        // The stream's bound allows for the whole sync flush that ends a stream call; an omitted
+        // tail leaves out four of its five bytes, the lengths, but not the block's header bits.
+        let bound = self.compressor.bound(input_size);
+        match self.messages.end {
+            MessageEnd::SyncFlush(Tail::Omit) => bound - 4,
+            _ => bound,
+        }
+    }
+
+    /// Starts a new stream with the same options, keeping the allocation. With context takeover,
+    /// the next message is then decodable alone, which is what a broadcast needs; the peer's
+    /// decompressor must start again too.
+    pub fn reset(&mut self) {
+        self.compressor.reset();
+        self.reset_pending = false;
+    }
+
+    /// Starts a new stream with new options and messages in the same allocation, or returns
+    /// [`OptionsError::Allocation`] when they need a larger one, keeping the stream as it was.
+    pub fn reset_with(
+        &mut self,
+        options: CompressorOptions,
+        messages: Messages,
+    ) -> Result<(), OptionsError> {
+        let config = options.config()?;
+        messages.check(options.format)?;
+        self.compressor
+            .reset_with_config(options, Self::config_for(config, messages))?;
+        self.messages = messages;
+        self.reset_pending = false;
+        Ok(())
+    }
+
+    /// Compresses a whole message, given as any number of slices, into `output`, and returns the
+    /// bytes written.
+    ///
+    /// `output` must have at least [`MessageCompressor::bound`] of the message's size; otherwise
+    /// the call returns [`CompressError::OutputTooSmall`] before reading anything. The input is
+    /// iterated twice, to total its size and to compress it.
+    pub fn compress_message<I>(
+        &mut self,
+        input: I,
+        output: &mut [u8],
+    ) -> Result<usize, CompressError>
+    where
+        I: IntoIterator<Item: AsRef<[u8]>, IntoIter: Clone>,
+    {
+        // SAFETY: `MaybeUninit<u8>` has the layout of `u8`, and the compressor writes only
+        // initialized bytes, so `output` stays initialized.
+        let output = unsafe { &mut *(output as *mut [u8] as *mut [MaybeUninit<u8>]) };
+        Ok(self.compress_message_uninit(input, output)?.len())
+    }
+
+    /// As [`MessageCompressor::compress_message`], into output that may be uninitialized; returns
+    /// the written part of `output`.
+    pub fn compress_message_uninit<'o, I>(
+        &mut self,
+        input: I,
+        output: &'o mut [MaybeUninit<u8>],
+    ) -> Result<&'o mut [u8], CompressError>
+    where
+        I: IntoIterator<Item: AsRef<[u8]>, IntoIter: Clone>,
+    {
+        let pieces = input.into_iter();
+        let input_size = pieces
+            .clone()
+            .try_fold(0usize, |size, piece| size.checked_add(piece.as_ref().len()));
+        let needed_size = input_size.map_or(usize::MAX, |size| self.bound(size));
+        if output.len() < needed_size {
+            return Err(CompressError::OutputTooSmall { needed_size });
+        }
+
+        if self.reset_pending {
+            self.compressor.reset();
+        }
+        self.compressor.clear_flush();
+        let end = match self.messages.end {
+            MessageEnd::SyncFlush(_) => Flush::Sync,
+            MessageEnd::Finish => Flush::Finish,
+        };
+
+        let mut written_size = 0;
+        let mut pieces = pieces.peekable();
+        loop {
+            // A message with no pieces is ended as one with an empty piece.
+            let piece = pieces.next();
+            let last = pieces.peek().is_none();
+            let mut rest: &[u8] = piece.as_ref().map_or(&[], |piece| piece.as_ref());
+            let flush = if last { end } else { Flush::None };
+            loop {
+                let progress =
+                    self.compressor
+                        .compress_uninit(rest, &mut output[written_size..], flush)?;
+                rest = &rest[progress.read_size..];
+                written_size += progress.written_size;
+                if progress.finished {
+                    break;
+                }
+                if progress.read_size == 0 && progress.written_size == 0 {
+                    unreachable!("a message's output had less room than `bound` promised");
+                }
+            }
+            if last {
+                break;
+            }
+        }
+        self.reset_pending = self.messages.resets();
+        // SAFETY: the compressor initialized the first `written_size` bytes of `output`.
+        Ok(unsafe { &mut *(&mut output[..written_size] as *mut [MaybeUninit<u8>] as *mut [u8]) })
+    }
+}

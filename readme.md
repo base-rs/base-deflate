@@ -39,7 +39,7 @@ assert_eq!(&output[..progress.written_size], input);
 - The options choose the format, level, window, memory level, hash table size and strategy, with zlib's meanings; `new` checks them and makes the one allocation, and no later call allocates. `reset` starts a new stream in the same allocation.
 - `bound` gives the most a stream's compressed output can be, for output that one call always fits.
 
-The [interface design](design/interface.md) describes the interface and its message mode for WebSocket; [HTTP](design/http.md) shows response and request bodies, events, `Content-Encoding: deflate`, precompressed assets and pooling; [sizing](design/sizing.md) gives the memory each option takes; [upstream](design/upstream.md) says what changed from zlib-rs and how its later changes are brought in; and [removed features](design/removed.md) lists what zlib's C interface had that this crate doesn't.
+The [interface design](design/interface.md) describes the stream interface and the message one for WebSocket; [HTTP](design/http.md) shows response and request bodies, events, `Content-Encoding: deflate`, precompressed assets and pooling; [sizing](design/sizing.md) gives the memory each option takes; [upstream](design/upstream.md) says what changed from zlib-rs and how its later changes are brought in; and [removed features](design/removed.md) lists what zlib's C interface had that this crate doesn't.
 
 ## Releases
 

@@ -154,6 +154,7 @@ fn bad_window_size() {
         let options = DecompressorOptions {
             format,
             window_bits: 1,
+            size_limit: None,
         };
         assert_eq!(
             Decompressor::new(options).unwrap_err(),
@@ -705,6 +706,7 @@ fn inflate_window_bits_0_is_15() {
     let options = DecompressorOptions {
         format: Format::Zlib,
         window_bits: 0,
+        size_limit: None,
     };
     assert_eq!(
         Decompressor::new(options).unwrap_err(),
@@ -1169,6 +1171,7 @@ mod stable_interface {
         let mut decompressor = Decompressor::new(DecompressorOptions {
             format,
             window_bits: 15,
+            size_limit: None,
         })
         .unwrap();
         let mut output = [0u8; 64];
@@ -1198,6 +1201,7 @@ mod stable_interface {
         let options = DecompressorOptions {
             format: Format::Zlib,
             window_bits: 123,
+            size_limit: None,
         };
         assert_eq!(
             Decompressor::new(options).unwrap_err(),
@@ -1213,6 +1217,7 @@ mod stable_interface {
                 let options = DecompressorOptions {
                     format,
                     window_bits,
+                    size_limit: None,
                 };
                 assert_eq!(
                     Decompressor::new(options).unwrap_err(),
@@ -1316,6 +1321,7 @@ fn done_state_returns_stream_end() {
     let mut decompressor = Decompressor::new(DecompressorOptions {
         format: Format::Gzip,
         window_bits: 15,
+        size_limit: None,
     })
     .unwrap();
     let mut output = [0u8; 64];
@@ -1573,6 +1579,7 @@ fn inflate_with_uninitialized_output_buffer() {
     let mut decompressor = Decompressor::new(DecompressorOptions {
         format: Format::Gzip,
         window_bits: 15,
+        size_limit: None,
     })
     .unwrap();
     let mut output = [MaybeUninit::<u8>::uninit(); 256];

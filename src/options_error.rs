@@ -5,8 +5,9 @@
 
 use core::fmt;
 
-/// The first invalid option given to [`Compressor::new`](crate::Compressor::new) or
-/// [`Decompressor::new`](crate::Decompressor::new).
+/// The first invalid option given to `new` or `reset_with` of a [`Compressor`](crate::Compressor),
+/// [`Decompressor`](crate::Decompressor), [`MessageCompressor`](crate::MessageCompressor) or
+/// [`MessageDecompressor`](crate::MessageDecompressor).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OptionsError {
     /// The level is above 9.
@@ -17,6 +18,12 @@ pub enum OptionsError {
     MemoryLevel,
     /// The hash bits are outside 8 to 16.
     HashBits,
+    /// The messages can't be framed so: [`Tail::Omit`](crate::Tail::Omit) with a format other than
+    /// [`Format::Raw`](crate::Format::Raw), or [`MessageEnd::Finish`](crate::MessageEnd::Finish)
+    /// with context takeover.
+    Messages,
+    /// `reset_with` was given options that need a larger allocation than `new` made.
+    Allocation,
 }
 
 impl fmt::Display for OptionsError {
@@ -28,6 +35,10 @@ impl fmt::Display for OptionsError {
             }
             OptionsError::MemoryLevel => "the memory level must be 1 to 9",
             OptionsError::HashBits => "the hash bits must be 8 to 16",
+            OptionsError::Messages => {
+                "an omitted tail needs raw DEFLATE, and finished messages can't take over context"
+            }
+            OptionsError::Allocation => "the options need a larger allocation",
         })
     }
 }

@@ -39,9 +39,15 @@ mod decompressor;
 mod decompressor_options;
 mod flush;
 mod format;
+mod message_compressor;
+mod message_decompressor;
+mod message_end;
+mod message_progress;
+mod messages;
 mod options_error;
 mod progress;
 mod strategy;
+mod tail;
 
 pub use compress_error::CompressError;
 pub use compressor::Compressor;
@@ -51,9 +57,15 @@ pub use decompressor::Decompressor;
 pub use decompressor_options::DecompressorOptions;
 pub use flush::Flush;
 pub use format::Format;
+pub use message_compressor::MessageCompressor;
+pub use message_decompressor::MessageDecompressor;
+pub use message_end::MessageEnd;
+pub use message_progress::MessageProgress;
+pub use messages::Messages;
 pub use options_error::OptionsError;
 pub use progress::Progress;
 pub use strategy::Strategy;
+pub use tail::Tail;
 
 #[cfg(doctest)]
 #[doc = include_str!("../design/interface.md")]

@@ -20,6 +20,10 @@ pub struct Decompressor {
     /// The input read and output written by the gzip members before the current one.
     earlier_read_size: u64,
     earlier_written_size: u64,
+    /// The total output from which `size_limit` counts.
+    pub(crate) limit_start: u64,
+    /// Whether the output has passed `size_limit`, which stops the stream until a reset.
+    limit_passed: bool,
 }
 
 impl core::fmt::Debug for Decompressor {
@@ -42,6 +46,8 @@ impl Decompressor {
             options,
             earlier_read_size: 0,
             earlier_written_size: 0,
+            limit_start: 0,
+            limit_passed: false,
         })
     }
 
@@ -50,11 +56,35 @@ impl Decompressor {
         &self.options
     }
 
+    /// The size of the decompressor's one allocation, which holds its state and window.
+    pub fn allocation_size(&self) -> usize {
+        self.stream.state.allocation_size()
+    }
+
     /// Starts a new stream with the same options, keeping the allocation.
     pub fn reset(&mut self) {
         inflate::reset(&mut self.stream);
+        self.clear_counts();
+    }
+
+    /// Starts a new stream with new options in the same allocation, or returns
+    /// [`OptionsError::Allocation`] when they need a larger window than `new` allocated, keeping
+    /// the stream as it was.
+    pub fn reset_with(&mut self, options: DecompressorOptions) -> Result<(), OptionsError> {
+        let (wrap, window_bits) = options.config()?;
+        if !inflate::reinit(&mut self.stream, wrap, window_bits) {
+            return Err(OptionsError::Allocation);
+        }
+        self.options = options;
+        self.clear_counts();
+        Ok(())
+    }
+
+    fn clear_counts(&mut self) {
         self.earlier_read_size = 0;
         self.earlier_written_size = 0;
+        self.limit_start = 0;
+        self.limit_passed = false;
     }
 
     /// The input read since `new` or the last reset.
@@ -86,6 +116,41 @@ impl Decompressor {
     /// As [`Decompressor::decompress`], into output that may be uninitialized; the written bytes
     /// are `output[..written_size]`.
     pub fn decompress_uninit(
+        &mut self,
+        input: &[u8],
+        output: &mut [MaybeUninit<u8>],
+    ) -> Result<Progress, DecompressError> {
+        if self.limit_passed {
+            return Err(DecompressError::SizeLimit);
+        }
+        let Some(size_limit) = self.options.size_limit else {
+            return self.decompress_unlimited(input, output);
+        };
+
+        // The engine is offered no more room than the limit leaves, and when that fills, one byte
+        // of the decompressor's own says whether more output follows.
+        let room = size_limit.saturating_sub(self.total_written_size() - self.limit_start);
+        let limited = output.len() as u64 >= room;
+        let output = if limited {
+            &mut output[..room as usize]
+        } else {
+            output
+        };
+        let mut progress = self.decompress_unlimited(input, output)?;
+        if limited && progress.written_size == output.len() && !progress.finished {
+            let mut probe = [MaybeUninit::uninit()];
+            let more = self.decompress_unlimited(&input[progress.read_size..], &mut probe)?;
+            if more.written_size != 0 {
+                self.limit_passed = true;
+                return Err(DecompressError::SizeLimit);
+            }
+            progress.read_size += more.read_size;
+            progress.finished = more.finished;
+        }
+        Ok(progress)
+    }
+
+    fn decompress_unlimited(
         &mut self,
         input: &[u8],
         output: &mut [MaybeUninit<u8>],
@@ -138,6 +203,25 @@ impl Decompressor {
         // A member may not refer to the one before it, so its window starts empty.
         inflate::reset(&mut self.stream);
         Ok(())
+    }
+
+    /// Starts a new raw stream after one that has ended, keeping the window, so that the new
+    /// stream may refer to the old one's output, as RFC 7692 allows within a connection.
+    pub(crate) fn continue_after_end(&mut self) {
+        debug_assert!(self.stream.state.is_done());
+        self.earlier_read_size += self.stream.total_in;
+        self.earlier_written_size += self.stream.total_out;
+        inflate::reset_keep(&mut self.stream);
+    }
+
+    /// Whether the stream has ended.
+    pub(crate) fn is_done(&self) -> bool {
+        self.stream.state.is_done()
+    }
+
+    /// Whether the stream is between blocks or has ended.
+    pub(crate) fn is_between_blocks(&self) -> bool {
+        self.stream.state.is_between_blocks()
     }
 
     /// Sets the dictionary a zlib stream asked for with [`DecompressError::DictionaryNeeded`], or

@@ -10,7 +10,7 @@ base-http has no compression yet. Its bodies are read into a caller's `BufferLis
 - **Events flush.** `Flush::Sync` after each event makes it decodable at once; a stream never leaves out the tail.
 - **Request bodies decompress under limits.** `size_limit` bounds the output, without writing past it; a ratio limit is three lines over the totals. A gzip body may have several members, and anything after the end is an error.
 - **`Content-Encoding: deflate` reads both forms.** `Format::ZlibOrRaw` decompresses zlib, as RFC 9110 says, or raw DEFLATE, as some servers send and as browsers and curl accept.
-- **Assets compress in one call.** Message mode with `MessageEnd::Finish` makes each call a complete gzip or zlib stream.
+- **Assets compress in one call.** A `MessageCompressor` with `MessageEnd::Finish` makes each call a complete gzip or zlib stream.
 - **Compressors pool.** `reset` and `reset_with` reuse the allocation, so a pool hands out compressors without allocating.
 - **Small bodies are the caller's call.** The overhead is a fixed few bytes per format and `bound` gives the worst case; base-http picks the threshold.
 
@@ -283,16 +283,17 @@ A server should send zlib, which `Format::Zlib` writes; `ZlibOrRaw` is only for 
 
 ## Assets
 
-Precompressed assets and small cached responses are compressed once, whole, and sent many times. Message mode with `MessageEnd::Finish` does that in one call: each call writes a complete gzip or zlib stream, header, trailer and all, from fresh state, into room of `bound` size. A build step compresses at level 9; a cache of dynamic responses may prefer a lower level.
+Precompressed assets and small cached responses are compressed once, whole, and sent many times. A `MessageCompressor` with `MessageEnd::Finish` does that in one call: each call writes a complete gzip or zlib stream, header, trailer and all, from fresh state, into room of `bound` size. A build step compresses at level 9; a cache of dynamic responses may prefer a lower level.
 
 ```rust
 use base_deflate::{
-    Compressor, CompressorOptions, Decompressor, DecompressorOptions, Format, MessageEnd, Messages,
+    CompressorOptions, Decompressor, DecompressorOptions, Format, MessageCompressor, MessageEnd,
+    Messages,
 };
 
 let messages = Messages { end: MessageEnd::Finish, context_takeover: false };
 for format in [Format::Gzip, Format::Zlib] {
-    let mut compressor = Compressor::new(CompressorOptions { format, level: 9, messages: Some(messages), ..CompressorOptions::default() })?;
+    let mut compressor = MessageCompressor::new(CompressorOptions { format, level: 9, ..CompressorOptions::default() }, messages)?;
     for asset in [&b"body { color: black; } body { color: black; }"[..], b"<!doctype html><title>t</title>"] {
         let mut compressed = vec![0; compressor.bound(asset.len())];
         let size = compressor.compress_message([asset], &mut compressed)?;
@@ -331,7 +332,7 @@ A compressor's memory is one allocation, made by `new`:
 
 The WebSocket rows were measured; the others follow from the layout, and the tests check `allocation_size` against it. The level changes no memory, only time: zlib's default, 6, is the usual choice for dynamic responses, nginx defaults to 1, and Apache to zlib's default.
 
-A server that compresses many responses keeps compressors in a pool rather than allocating one per response. `reset` starts a new stream with the same options: it clears the hash table and the stream's counters and keeps the allocation; it took 0.17 µs with a 14-bit table. `reset_with` starts one with new options, as long as they fit the allocation: a window, memory level and hash table no larger than it was made for, with any format, level, strategy or message mode. A pool therefore needs only to make its compressors with the largest options it will use, and can then shrink a compressor's window for a response whose length is known and small, as nginx does, which makes it faster to reset without making it smaller. Compressors are `Send` and `Sync`, so a pool can be shared between threads; it is base-http's to write, a few lines over a `Vec` or a lock-free stack.
+A server that compresses many responses keeps compressors in a pool rather than allocating one per response. `reset` starts a new stream with the same options: it clears the hash table and the stream's counters and keeps the allocation; it took 0.17 µs with a 14-bit table. `reset_with` starts one with new options, as long as they fit the allocation: a window, memory level and hash table no larger than it was made for, with any format, level or strategy, and for the message types any `Messages`. A pool therefore needs only to make its compressors with the largest options it will use, and can then shrink a compressor's window for a response whose length is known and small, as nginx does, which makes it faster to reset without making it smaller. Compressors are `Send` and `Sync`, so a pool can be shared between threads; it is base-http's to write, a few lines over a `Vec` or a lock-free stack.
 
 ```rust
 use base_deflate::{Compressor, CompressorOptions, Flush, Format, OptionsError};

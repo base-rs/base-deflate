@@ -22,6 +22,9 @@ pub enum DecompressError {
     },
     /// The dictionary is not the one the stream needs, or the format has no dictionaries.
     Dictionary,
+    /// The output would pass the options' `size_limit`; nothing past it was written. The stream
+    /// or message can't go on, and the decompressor returns this until it is reset.
+    SizeLimit,
 }
 
 impl fmt::Display for DecompressError {
@@ -35,6 +38,7 @@ impl fmt::Display for DecompressError {
                 )
             }
             DecompressError::Dictionary => formatter.write_str("the dictionary can't be used"),
+            DecompressError::SizeLimit => formatter.write_str("the output passes the size limit"),
         }
     }
 }

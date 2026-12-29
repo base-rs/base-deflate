@@ -679,6 +679,7 @@ pub fn same_decompression<T: PartialEq + core::fmt::Debug>(
     let options = DecompressorOptions {
         format,
         window_bits,
+        size_limit: None,
     };
     let rs = steps(&mut Decompressor::new(options).expect("valid options"));
     if cfg!(miri) {
@@ -757,6 +758,7 @@ pub fn decompress(input: &[u8], format: Format, window_bits: u8) -> Decompressed
     let mut decompressor = Decompressor::new(DecompressorOptions {
         format,
         window_bits,
+        size_limit: None,
     })
     .expect("valid options");
     decompress_with(&mut decompressor, input, 1 << 16)
@@ -773,6 +775,7 @@ pub fn decompressor_options(options: &CompressorOptions) -> DecompressorOptions 
     DecompressorOptions {
         format: options.format,
         window_bits: options.window_bits,
+        size_limit: None,
     }
 }
 

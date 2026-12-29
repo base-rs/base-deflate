@@ -33,6 +33,7 @@ fn round_trips() {
                 let mut d = Decompressor::new(DecompressorOptions {
                     format,
                     window_bits,
+                    size_limit: None,
                 })
                 .unwrap();
                 let mut back = vec![0; body.len() + 1];

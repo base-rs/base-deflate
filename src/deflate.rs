@@ -111,6 +111,51 @@ pub(crate) struct DeflateConfig {
 }
 
 pub(crate) fn init(config: DeflateConfig) -> DeflateStream<'static> {
+    let total_allocation_size = allocation_size(&config);
+    let allocation_start = Allocator.allocate_slice_raw::<u8>(total_allocation_size);
+    // SAFETY: the allocation was just made for `total_allocation_size` bytes, and nothing else
+    // refers to it.
+    unsafe { init_in(config, allocation_start, total_allocation_size) }
+}
+
+/// The size of the allocation that `config` needs.
+pub(crate) fn allocation_size(config: &DeflateConfig) -> usize {
+    DeflateAllocOffsets::new(
+        config.window_bits,
+        1 << (config.mem_level + 6),
+        config.hash_bits,
+    )
+    .total_size
+}
+
+/// Starts a new stream with `config` in the stream's allocation, or returns false, changing
+/// nothing, when `config` needs a larger one.
+pub(crate) fn reinit(stream: &mut DeflateStream<'static>, config: DeflateConfig) -> bool {
+    let total_allocation_size = stream.state.total_allocation_size;
+    if allocation_size(&config) > total_allocation_size {
+        return false;
+    }
+    let allocation_start = stream.state.allocation_start;
+    // SAFETY: the allocation is the stream's own, of `total_allocation_size` bytes, and the old
+    // stream is forgotten below without being used again, so the new one is the only one to
+    // refer to it. The state holds nothing that needs dropping.
+    let new = unsafe { init_in(config, allocation_start, total_allocation_size) };
+    core::mem::forget(core::mem::replace(stream, new));
+    true
+}
+
+/// Makes a stream in an allocation of `total_allocation_size` bytes from `Allocator`.
+///
+/// # Safety
+///
+/// `allocation_start` must come from `Allocator.allocate_slice_raw::<u8>(total_allocation_size)`,
+/// with `total_allocation_size` at least `allocation_size(&config)`, and nothing else may use the
+/// allocation afterwards: the stream owns it and frees it when dropped.
+unsafe fn init_in(
+    config: DeflateConfig,
+    allocation_start: NonNull<u8>,
+    total_allocation_size: usize,
+) -> DeflateStream<'static> {
     let DeflateConfig {
         level,
         wrap,
@@ -131,8 +176,7 @@ pub(crate) fn init(config: DeflateConfig) -> DeflateStream<'static> {
 
     let lit_bufsize = 1 << (mem_level + 6); // 16K elements by default
     let allocs = DeflateAllocOffsets::new(window_bits, lit_bufsize, hash_bits);
-
-    let allocation_start = alloc.allocate_slice_raw::<u8>(allocs.total_size);
+    debug_assert!(allocs.total_size <= total_allocation_size);
 
     let w_size = 1 << window_bits;
     // The allocator aligns every allocation to 64 bytes.
@@ -220,7 +264,7 @@ pub(crate) fn init(config: DeflateConfig) -> DeflateStream<'static> {
         prev_length: 0,
 
         allocation_start,
-        total_allocation_size: allocs.total_size,
+        total_allocation_size,
 
         // just provide a valid default; gets set properly later
         hash_calc_variant: HashCalcVariant::Standard,
@@ -947,6 +991,17 @@ impl<'a> State<'a> {
     /// Whether `Finish` has begun to end the stream.
     pub(crate) fn is_finishing(&self) -> bool {
         self.status == Status::Finish
+    }
+
+    /// The size of the allocation that holds the state and the buffers.
+    pub(crate) fn allocation_size(&self) -> usize {
+        self.total_allocation_size
+    }
+
+    /// Forgets the last call's flush, as a reset does, so that the next flush is written even
+    /// when it repeats the last with no input between them.
+    pub(crate) fn forget_last_flush(&mut self) {
+        self.last_flush = -2;
     }
 
     /// Whether all compressed output has been written out.

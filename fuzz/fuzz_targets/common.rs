@@ -93,6 +93,7 @@ impl Options {
         DecompressorOptions {
             format: self.format.into(),
             window_bits: 9 + self.window_bits % 7,
+            size_limit: None,
         }
     }
 }

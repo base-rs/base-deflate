@@ -271,6 +271,17 @@ impl<'a> State<'a> {
         matches!(self.mode, Mode::Done)
     }
 
+    /// Whether the stream is between blocks, or has ended, rather than inside a block or a
+    /// header or trailer.
+    /// The size of the allocation that holds the state and the window.
+    pub(crate) fn allocation_size(&self) -> usize {
+        self.total_allocation_size
+    }
+
+    pub(crate) fn is_between_blocks(&self) -> bool {
+        matches!(self.mode, Mode::Type | Mode::TypeDo | Mode::Done)
+    }
+
     /// Why the input is invalid.
     pub(crate) fn error_reason(&self) -> &'static str {
         self.error_message
@@ -1892,6 +1903,48 @@ impl InflateAllocOffsets {
 pub(crate) fn init(wrap: u8, window_bits: u8) -> InflateStream<'static> {
     debug_assert!((MIN_WBITS..=MAX_WBITS).contains(&i32::from(window_bits)));
 
+    let total_allocation_size = allocation_size(window_bits);
+    let allocation_start = Allocator.allocate_slice_raw::<u8>(total_allocation_size);
+    // SAFETY: the allocation was just made for `total_allocation_size` bytes, and nothing else
+    // refers to it.
+    unsafe { init_in(wrap, window_bits, allocation_start, total_allocation_size) }
+}
+
+/// The size of the allocation that a window of `1 << window_bits` bytes needs.
+pub(crate) fn allocation_size(window_bits: u8) -> usize {
+    InflateAllocOffsets::new(usize::from(window_bits)).total_size
+}
+
+/// Starts a new stream for `wrap` and `window_bits` in the stream's allocation, or returns false,
+/// changing nothing, when they need a larger one.
+pub(crate) fn reinit(stream: &mut InflateStream<'static>, wrap: u8, window_bits: u8) -> bool {
+    let total_allocation_size = stream.state.total_allocation_size;
+    if allocation_size(window_bits) > total_allocation_size {
+        return false;
+    }
+    // SAFETY: the stream's allocation comes from `allocate_slice_raw`, so its pointer isn't null.
+    let allocation_start = unsafe { NonNull::new_unchecked(stream.state.allocation_start) };
+    // SAFETY: the allocation is the stream's own, of `total_allocation_size` bytes, and the old
+    // stream is forgotten below without being used again, so the new one is the only one to
+    // refer to it. The state holds nothing that needs dropping.
+    let new = unsafe { init_in(wrap, window_bits, allocation_start, total_allocation_size) };
+    core::mem::forget(core::mem::replace(stream, new));
+    true
+}
+
+/// Makes a stream in an allocation of `total_allocation_size` bytes from `Allocator`.
+///
+/// # Safety
+///
+/// `allocation_start` must come from `Allocator.allocate_slice_raw::<u8>(total_allocation_size)`,
+/// with `total_allocation_size` at least `allocation_size(window_bits)`, and nothing else may use
+/// the allocation afterwards: the stream owns it and frees it when dropped.
+unsafe fn init_in(
+    wrap: u8,
+    window_bits: u8,
+    allocation_start: NonNull<u8>,
+    total_allocation_size: usize,
+) -> InflateStream<'static> {
     let mut state = State::new(&[], Writer::new(&mut []));
 
     // TODO this can change depending on the used/supported SIMD instructions
@@ -1899,8 +1952,7 @@ pub(crate) fn init(wrap: u8, window_bits: u8) -> InflateStream<'static> {
 
     let alloc = Allocator;
     let allocs = InflateAllocOffsets::new(usize::from(window_bits));
-
-    let allocation_start = alloc.allocate_slice_raw::<u8>(allocs.total_size);
+    debug_assert!(allocs.total_size <= total_allocation_size);
 
     // The allocator aligns every allocation to 64 bytes.
     let buf = allocation_start.as_ptr();
@@ -1916,7 +1968,7 @@ pub(crate) fn init(wrap: u8, window_bits: u8) -> InflateStream<'static> {
         unsafe { Window::from_padded_raw_parts(window_allocation, window_len, 1 << window_bits) };
     state.window = window;
     state.allocation_start = allocation_start.as_ptr();
-    state.total_allocation_size = allocs.total_size;
+    state.total_allocation_size = total_allocation_size;
     state.wrap = wrap;
     state.wbits = window_bits;
 
