@@ -53,7 +53,7 @@ assert_eq!(Compressor::new(options).unwrap().bound(4294967289), 4464836616); // 
 
 **`total_in` at `Z_NEED_DICT`.** zlib-ng returns `Z_NEED_DICT` before it counts the zlib header in `total_in`; `Decompressor::total_read_size` counts the 6 bytes it read.
 
-**A lower-ranked flush with nothing to do never finishes.** After a flush, a flush of lower rank with no input (block, then partial, then sync, then full) has nothing to write: zlib-ng returns `Z_BUF_ERROR`, which zlib's callers read as done, but `Compressor` reports the call as not finished however often it is repeated, so a caller looping until `finished` never stops. `lower_ranked_flush_after_a_flush_finishes` (`deflate_paths.rs`) shows it, ignored; the fix belongs in `Compressor`.
+**A lower-ranked flush with nothing to do finishes.** After a flush, a flush of lower rank with no input (block, then partial, then sync, then full) has nothing to write: zlib-ng returns `Z_BUF_ERROR`, which zlib's callers read as done. `Compressor` once reported such a call as not finished however often it was repeated, so a caller looping until `finished` never stopped; it now finishes it having written nothing, and `lower_ranked_flush_after_a_flush_finishes` (`deflate_paths.rs`) checks every pair against zlib-ng.
 
 `deflate_bound_correct` compares with zlib-ng's plus 5 where they agree and checks `bound` is not smaller above level 0 elsewhere; `deflate_bound_correct_memory_level_8_or_9` runs it with only the levels where they agree; `bound_holds_for_incompressible_input` compresses random bytes in one call into output of exactly `bound` for every format, level, window, memory level and strategy.
 

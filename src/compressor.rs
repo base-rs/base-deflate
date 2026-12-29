@@ -183,6 +183,11 @@ impl Compressor {
                 ReturnCode::Ok | ReturnCode::StreamEnd | ReturnCode::BufError
             ));
             self.ended |= code == ReturnCode::StreamEnd;
+            // With no input, the engine refuses a flush ranked no higher than the last one, as
+            // zlib does, since everything read is already decodable: there is nothing to do.
+            if code == ReturnCode::BufError && input.is_empty() {
+                self.stream.flush_emitted = true;
+            }
 
             progress.read_size = input_size - self.stream.avail_in as usize;
             progress.written_size = output_size - self.stream.avail_out as usize;

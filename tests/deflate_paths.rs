@@ -237,10 +237,9 @@ fn partial_flush_after_block_flush_matches_zlib_ng() {
 
 /// After a flush, there is nothing left for a lower-ranked flush with no input to do (a block
 /// flush ranks below a partial one, then sync, then full): zlib-ng says so with `Z_BUF_ERROR`,
-/// which zlib's callers read as done. `Compressor` reports the call as not finished, however
-/// often it is repeated, so a caller that loops until it finishes never stops.
+/// which zlib's callers read as done, and `Compressor` finishes the call having written nothing,
+/// so a caller that loops until it finishes stops.
 #[test]
-#[ignore = "interface bug: a lower-ranked flush with no input after a flush never finishes"]
 fn lower_ranked_flush_after_a_flush_finishes() {
     let options = ng_hash(CompressorOptions::default());
     for (first, second) in [
