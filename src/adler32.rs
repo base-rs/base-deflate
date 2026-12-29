@@ -156,11 +156,8 @@ mod test {
         ::quickcheck::quickcheck(test as fn(_) -> _);
 
         fn test(data: Vec<u8>) -> bool {
-            let Some(buf_len) = data.first().copied() else {
-                return true;
-            };
-
-            let buf_size = Ord::max(buf_len, 1) as usize;
+            // The first byte picks the chunk size; empty data has no chunks.
+            let buf_size = Ord::max(data.first().copied().unwrap_or(1), 1) as usize;
 
             let mut adler1 = 1;
             let mut adler2 = 1;

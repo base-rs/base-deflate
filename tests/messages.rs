@@ -927,8 +927,7 @@ fn broken_messages_are_refused() {
         }
     }
 
-    // A wrong checksum, found however the output is split: with one byte at a time, after the
-    // whole stream has been read, when only output is left.
+    // A wrong checksum, found however the output is split.
     for (format, reason) in [
         (Format::Zlib, "incorrect data check"),
         (Format::Gzip, "incorrect data check"),
@@ -950,6 +949,26 @@ fn broken_messages_are_refused() {
             );
         }
     }
+
+    // Invalid data found after the whole message has been read, when only output is left: a run
+    // compresses to long matches, and with one byte of output at a time the engine has read the
+    // last of the data, its bad distance among it, while the matches before it are still being
+    // written.
+    let messages = Messages {
+        end: MessageEnd::Finish,
+        context_takeover: false,
+    };
+    let mut payload = compress_all(Format::Zlib, messages, &corpus[6..]).remove(0);
+    let last = payload.len() - 5;
+    payload[last] ^= 1;
+    let mut decompressor =
+        MessageDecompressor::new(decompressor_options(Format::Zlib, None), messages).unwrap();
+    assert_eq!(
+        decompress_message(&mut decompressor, &[&payload], 1),
+        Err(DecompressError::InvalidData {
+            reason: "invalid distance too far back"
+        })
+    );
 
     // Invalid data in a block.
     let messages = Messages {

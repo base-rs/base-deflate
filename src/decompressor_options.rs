@@ -47,3 +47,17 @@ impl DecompressorOptions {
         Ok((wrap, window_bits))
     }
 }
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    /// The default is the zlib format, checking its checksum, with the largest window.
+    #[test]
+    fn the_default_is_zlib_with_the_largest_window() {
+        assert_eq!(
+            DecompressorOptions::default().config(),
+            Ok((Format::Zlib.wrap() | 4, 15))
+        );
+    }
+}

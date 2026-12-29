@@ -175,11 +175,6 @@ fn has(bits: u32) -> bool {
 }
 
 #[inline(always)]
-pub fn is_enabled_sse() -> bool {
-    cfg!(target_feature = "sse")
-}
-
-#[inline(always)]
 pub fn is_enabled_avx2_and_bmi2() -> bool {
     cfg!(target_arch = "x86_64") && has(bit::AVX2_AND_BMI2)
 }

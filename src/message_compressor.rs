@@ -165,7 +165,7 @@ impl MessageCompressor {
                 if progress.finished {
                     break;
                 }
-                if progress.read_size == 0 && progress.written_size == 0 {
+                if progress.read_size + progress.written_size == 0 {
                     unreachable!("a message's output had less room than `bound` promised");
                 }
             }
