@@ -85,9 +85,8 @@ jobs:
           export BASE_DEFLATE_SAMPLE_SPLITS=1
           cargo bake --locked test:coverage --all-targets true --all-features true
 
-  # Every test natively, and `tests/splits.rs` with every split except on macOS (see the test
-  # step): on Linux x86-64 too, since the coverage job runs the test binaries under the emulator
-  # and samples the splits there.
+  # Every test natively, `tests/splits.rs` with every split: on Linux x86-64 too, since the
+  # coverage job runs the test binaries under the emulator and samples the splits there.
   platforms:
     strategy:
       fail-fast: false
@@ -107,11 +106,6 @@ jobs:
         timeout-minutes: 10
       - run: cargo test --all-targets --all-features --locked
         timeout-minutes: 15
-        # macOS samples the splits: every split takes about 320 seconds on a fast macOS runner and
-        # ran past the step's 15-minute timeout on slower ones. It runs on arm64, whose code the
-        # aarch64 job checks with every split natively.
-        env:
-          BASE_DEFLATE_SAMPLE_SPLITS: ${{ runner.os == 'macOS' && '1' || '' }}
       - run: cargo test --doc --all-features --locked
         timeout-minutes: 5
 
