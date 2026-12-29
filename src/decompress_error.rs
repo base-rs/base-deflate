@@ -25,6 +25,11 @@ pub enum DecompressError {
     /// The output would pass the options' `size_limit`; nothing past it was written. The stream
     /// or message can't go on, and the decompressor returns this until it is reset.
     SizeLimit,
+    /// An earlier call panicked partway through a message, in the fragments' iterator, and left
+    /// the stream at an unknown point in it, as a panic poisons a `std::sync::Mutex`: the
+    /// [`MessageDecompressor`](crate::MessageDecompressor) returns this until it is reset. The
+    /// input is not at fault.
+    Poisoned,
 }
 
 impl fmt::Display for DecompressError {
@@ -39,6 +44,9 @@ impl fmt::Display for DecompressError {
             }
             DecompressError::Dictionary => formatter.write_str("the dictionary can't be used"),
             DecompressError::SizeLimit => formatter.write_str("the output passes the size limit"),
+            DecompressError::Poisoned => {
+                formatter.write_str("an earlier call panicked, and the decompressor needs a reset")
+            }
         }
     }
 }

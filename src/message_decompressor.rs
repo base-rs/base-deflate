@@ -67,7 +67,7 @@ impl MessageDecompressor {
     }
 
     /// Starts a new stream with the same options, keeping the allocation, as after a broadcast
-    /// or an error.
+    /// or an error, including [`DecompressError::Poisoned`] after a panic.
     pub fn reset(&mut self) {
         self.decompressor.reset();
         self.position = None;
@@ -105,8 +105,8 @@ impl MessageDecompressor {
     /// # Panics
     ///
     /// A panic in the fragments' iterator passes through, and leaves the stream somewhere in the
-    /// message: the decompressor then returns `InvalidData { reason: "an earlier call was
-    /// interrupted" }` until it is reset.
+    /// message: the decompressor is then poisoned, and returns [`DecompressError::Poisoned`] until
+    /// it is reset.
     pub fn decompress_message<I>(
         &mut self,
         fragments: I,
@@ -148,9 +148,7 @@ impl MessageDecompressor {
         let mut written_size = 0;
         // Until the call returns, so that a panic in the fragments' iterator, which leaves the
         // stream somewhere in the message, isn't taken for the start of the next one.
-        self.error = Some(DecompressError::InvalidData {
-            reason: "an earlier call was interrupted",
-        });
+        self.error = Some(DecompressError::Poisoned);
         let result = self.read(fragments, output, &mut position, &mut written_size);
         self.error = None;
         match result {
@@ -186,6 +184,11 @@ impl MessageDecompressor {
     }
 
     /// Reads the message from `position`, and says whether it is complete.
+    ///
+    /// Only the iteration is generic: the work is in functions compiled once, in this crate, for
+    /// every kind of fragments. That keeps each instantiation small, and keeps the engine's
+    /// inlined calls, such as [`MessageDecompressor::feed`], counted by coverage, which loses
+    /// what it inlines into an instantiation compiled elsewhere.
     fn read<I>(
         &mut self,
         fragments: I,
@@ -196,26 +199,48 @@ impl MessageDecompressor {
     where
         I: IntoIterator<Item: AsRef<[u8]>>,
     {
-        if position.read {
-            // Only output is left, which the engine writes with no more input.
-            self.feed(&[], output, written_size)?;
-        } else {
+        if !position.read {
             for (index, fragment) in fragments
                 .into_iter()
                 .enumerate()
                 .skip(position.fragment_index)
             {
-                let fragment = fragment.as_ref();
-                let data = fragment.get(position.fragment_offset..).unwrap_or_default();
-                let read_size = self.feed(data, output, written_size)?;
-                if read_size < data.len() {
-                    position.fragment_offset += read_size;
+                if !self.read_fragment(fragment.as_ref(), output, position, written_size)? {
                     return Ok(false);
                 }
                 position.fragment_index = index + 1;
                 position.fragment_offset = 0;
             }
+        }
+        self.end_message(output, position, written_size)
+    }
 
+    /// Reads the rest of `fragment` from `position`, and says whether all of it was read.
+    fn read_fragment(
+        &mut self,
+        fragment: &[u8],
+        output: &mut [MaybeUninit<u8>],
+        position: &mut Position,
+        written_size: &mut usize,
+    ) -> Result<bool, DecompressError> {
+        let data = fragment.get(position.fragment_offset..).unwrap_or_default();
+        let read_size = self.feed(data, output, written_size)?;
+        position.fragment_offset += read_size;
+        Ok(read_size == data.len())
+    }
+
+    /// Reads the tail after the fragments, or writes output held from it, and says whether the
+    /// message is complete.
+    fn end_message(
+        &mut self,
+        output: &mut [MaybeUninit<u8>],
+        position: &mut Position,
+        written_size: &mut usize,
+    ) -> Result<bool, DecompressError> {
+        if position.read {
+            // Only output is left, which the engine writes with no more input.
+            self.feed(&[], output, written_size)?;
+        } else {
             if self.messages.end == MessageEnd::SyncFlush(Tail::Omit) {
                 // A message whose data ends at the end of a stream, with a final block, is
                 // complete without the tail, which would otherwise begin a new stream. The stream

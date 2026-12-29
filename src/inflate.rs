@@ -288,9 +288,11 @@ impl<'a> State<'a> {
     }
 
     /// Whether the stream is between blocks, or has ended, rather than inside a block or a
-    /// header or trailer.
+    /// header or trailer. A raw stream that has read nothing is at its first block, since it has
+    /// no header.
     pub(crate) fn is_between_blocks(&self) -> bool {
         matches!(self.mode, Mode::Type | Mode::TypeDo | Mode::Done)
+            || (matches!(self.mode, Mode::Head) && self.wrap == 0)
     }
 
     /// Why the input is invalid.
@@ -1586,7 +1588,7 @@ unsafe fn inflate_fast_help_impl<const FEATURES: usize>(state: &mut State, _star
             let bits = bit_reader.bits_in_buffer();
             let hold = bit_reader.hold();
 
-            // Safety: As described in the comments for the debug_assert at the start of
+            // SAFETY: As described in the comments for the debug_assert at the start of
             // the `outer` loop, it is guaranteed that `bit_reader.bytes_remaining() >= 8` here,
             // which satisfies the safety precondition for `refill`. And, because the total
             // number of bytes in `bit_reader`'s buffer plus its slice is at least 15, and
@@ -1634,9 +1636,9 @@ unsafe fn inflate_fast_help_impl<const FEATURES: usize>(state: &mut State, _star
                 // but we may need to refill here in the worst case
                 if bit_reader.bits_in_buffer() < MAX_BITS + MAX_DIST_EXTRA_BITS {
                     debug_assert!(bit_reader.bytes_remaining() >= 8);
-                    // Safety: On the first iteration of the `dolen` loop, we can rely on the
+                    // SAFETY: On the first iteration of the `dolen` loop, we can rely on the
                     // invariant documented for the previous `refill` call above: after that
-                    // operation, `bit_reader.bytes_remining >= 8`, which satisfies the safety
+                    // operation, `bit_reader.bytes_remaining >= 8`, which satisfies the safety
                     // precondition for this call. For subsequent iterations, this invariant
                     // remains true because nothing else within the `dolen` loop consumes data
                     // from the slice.

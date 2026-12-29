@@ -11,7 +11,7 @@ use base_deflate::{
 
 #[test]
 fn errors_say_what_is_wrong() {
-    let cases: [(&dyn core::error::Error, &str); 9] = [
+    let cases: [(&dyn core::error::Error, &str); 10] = [
         (&OptionsError::Level, "the level must be 0 to 9"),
         (
             &OptionsError::WindowBits,
@@ -37,6 +37,10 @@ fn errors_say_what_is_wrong() {
             "the stream needs the dictionary 0x06200221",
         ),
         (&DecompressError::Dictionary, "the dictionary can't be used"),
+        (
+            &DecompressError::Poisoned,
+            "an earlier call panicked, and the decompressor needs a reset",
+        ),
     ];
     for (error, message) in cases {
         assert_eq!(error.to_string(), message);

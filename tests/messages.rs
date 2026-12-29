@@ -8,7 +8,8 @@ mod support;
 
 use base_deflate::{
     CompressError, Compressor, CompressorOptions, DecompressError, DecompressorOptions, Flush,
-    Format, MessageCompressor, MessageDecompressor, MessageEnd, Messages, OptionsError, Tail,
+    Format, MessageCompressor, MessageDecompressor, MessageEnd, Messages, OptionsError, Strategy,
+    Tail,
 };
 use support::{Code, NgCompressor, NgDecompressor};
 
@@ -821,24 +822,40 @@ fn pieces_beyond_u32_are_compressed_whole() {
 #[cfg_attr(miri, ignore = "slow")]
 fn bound_holds_for_every_message() {
     // Each message is new incompressible data, so that context takeover finds nothing in earlier
-    // ones, which is the case the bound has to cover.
+    // ones, which is the case the bound has to cover: uniform bytes, and bytes 144 to 255, which
+    // fixed codes spend nine bits on.
     let size_limit = 20_000;
     let mut seed = 3;
     let mut largest_slack = 0;
     for (format, messages) in framings() {
         for level in [0, 1, 6, 9] {
-            for (window_bits, memory_level) in [(9, 1), (12, 5), (15, 8), (15, 9)] {
+            for (window_bits, memory_level, strategy) in [
+                (9, 1, Strategy::Default),
+                (12, 5, Strategy::Fixed),
+                (15, 8, Strategy::Default),
+                (15, 8, Strategy::Fixed),
+                (15, 9, Strategy::Default),
+            ] {
                 let options = CompressorOptions {
                     format,
                     level,
                     window_bits,
                     memory_level,
+                    strategy,
                     ..CompressorOptions::default()
                 };
                 let mut compressor = MessageCompressor::new(options, messages).unwrap();
-                for size in [0, 1, 300, size_limit, 300, size_limit] {
+                for (index, size) in [0, 1, 300, size_limit, 300, size_limit]
+                    .into_iter()
+                    .enumerate()
+                {
                     seed += 1;
-                    let input = random(size, seed);
+                    let mut input = random(size, seed);
+                    // The last two are high bytes, which dynamic codes can still compress.
+                    let high = index >= 4;
+                    if high {
+                        input.iter_mut().for_each(|byte| *byte = 144 + *byte % 112);
+                    }
                     let bound = compressor.bound(size);
                     // Whatever messages came before.
                     let new = MessageCompressor::new(options, messages).unwrap();
@@ -854,7 +871,7 @@ fn bound_holds_for_every_message() {
                     let written_size = compressor
                         .compress_message([&input[..size]], &mut output)
                         .unwrap();
-                    if size == size_limit {
+                    if size == size_limit && !high {
                         largest_slack = largest_slack.max(bound - written_size);
                     }
                 }
@@ -1359,6 +1376,20 @@ fn a_stream_that_ends_inside_the_implied_tail_goes_on_after_it() {
     );
 }
 
+/// A piece that panics the first time it is read.
+#[derive(Clone)]
+struct PanicsOnce(std::rc::Rc<std::cell::Cell<bool>>);
+
+impl AsRef<[u8]> for PanicsOnce {
+    fn as_ref(&self) -> &[u8] {
+        assert!(
+            self.0.replace(true),
+            "the piece panics the first time it is read"
+        );
+        b"Hello."
+    }
+}
+
 #[test]
 #[cfg_attr(panic = "abort", ignore = "catches a panic")]
 fn after_a_panic_a_zlib_or_gzip_peer_starts_again() {
@@ -1378,34 +1409,39 @@ fn after_a_panic_a_zlib_or_gzip_peer_starts_again() {
             first
         );
         let header = payload[..2].to_vec();
-        let growing = Growing {
-            passes: Default::default(),
-            started: false,
-        };
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            compressor.compress_message(growing, &mut payload)
-        }))
-        .unwrap_err();
+        // A panic while the input is first totalled, and one while it is compressed.
+        for first_pass in [true, false] {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if first_pass {
+                    let piece = PanicsOnce(Default::default());
+                    compressor.compress_message([piece], &mut payload)
+                } else {
+                    let growing = Growing {
+                        passes: Default::default(),
+                        started: false,
+                    };
+                    compressor.compress_message(growing, &mut payload)
+                }
+            }))
+            .unwrap_err();
 
-        // The next message begins a new stream, with a header, which the peer reads only once it
-        // starts again too.
-        let second = b"Hello, hello, hello, hello, again.";
-        let size = compressor.compress_message([second], &mut payload).unwrap();
-        assert_eq!(payload[..2], header, "{format:?}");
-        decompressor.reset();
-        assert_eq!(
-            decompress_message(&mut decompressor, &[&payload[..size]], 64).unwrap(),
-            second
-        );
+            // The next message begins a new stream, with a header, which the peer reads only once
+            // it starts again too.
+            let second = b"Hello, hello, hello, hello, again.";
+            let size = compressor.compress_message([second], &mut payload).unwrap();
+            assert_eq!(payload[..2], header, "{format:?} {first_pass}");
+            decompressor.reset();
+            assert_eq!(
+                decompress_message(&mut decompressor, &[&payload[..size]], 64).unwrap(),
+                second
+            );
+        }
     }
 }
 
 #[test]
 #[cfg_attr(panic = "abort", ignore = "catches a panic")]
 fn fragments_that_panic_leave_the_decompressor_refusing() {
-    let interrupted = DecompressError::InvalidData {
-        reason: "an earlier call was interrupted",
-    };
     for (format, messages) in framings() {
         let mut compressor = MessageCompressor::new(compressor_options(format), messages).unwrap();
         let mut decompressor =
@@ -1433,7 +1469,7 @@ fn fragments_that_panic_leave_the_decompressor_refusing() {
         .unwrap_err();
         assert_eq!(
             decompressor.decompress_message([payload], &mut output),
-            Err(interrupted),
+            Err(DecompressError::Poisoned),
             "{format:?} {messages:?}"
         );
 
@@ -1510,7 +1546,8 @@ fn rfc_7692_examples() {
 fn an_empty_payload_is_read_alike_after_any_message() {
     // With the tail omitted, an empty payload is the tail alone, an unfinished stored block,
     // whether or not the message before ended its stream. With the tail kept, it is no data, an
-    // empty message.
+    // empty message. The same as a first message, with or without context takeover, and as no
+    // fragments or one empty one.
     for (end, expected) in [
         (
             OMIT,
@@ -1520,36 +1557,43 @@ fn an_empty_payload_is_read_alike_after_any_message() {
         ),
         (KEEP, Ok(Vec::new())),
     ] {
-        let messages = Messages {
-            end,
-            context_takeover: true,
-        };
-        // RFC 7692 §7.2.3.1 and §7.2.3.4, with the 0x00 that completes the tail, and, with the
-        // tail omitted, a final block without it, which ends the stream.
+        // None, then RFC 7692 §7.2.3.1 and §7.2.3.4, with the 0x00 that completes the tail, and,
+        // with the tail omitted, a final block without it, which ends the stream.
         let mut befores = vec![
-            &[0xf2, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00][..],
-            &[0xf3, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00, 0x00],
+            None,
+            Some(&[0xf2, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00][..]),
+            Some(&[0xf3, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00, 0x00]),
         ];
         if end == OMIT {
-            befores.push(&[0xf3, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00]);
+            befores.push(Some(&[0xf3, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00]));
         }
-        for before in befores {
-            let mut decompressor =
-                MessageDecompressor::new(decompressor_options(Format::Raw, None), messages)
-                    .unwrap();
-            let mut before = before.to_vec();
-            if end == KEEP {
-                before.extend([0x00, 0x00, 0xff, 0xff]);
+        for context_takeover in [true, false] {
+            let messages = Messages {
+                end,
+                context_takeover,
+            };
+            for &before in &befores {
+                for empty in [&[][..], &[&[][..]]] {
+                    let mut decompressor =
+                        MessageDecompressor::new(decompressor_options(Format::Raw, None), messages)
+                            .unwrap();
+                    if let Some(before) = before {
+                        let mut before = before.to_vec();
+                        if end == KEEP {
+                            before.extend([0x00, 0x00, 0xff, 0xff]);
+                        }
+                        assert_eq!(
+                            decompress_message(&mut decompressor, &[&before], 64).unwrap(),
+                            b"Hello"
+                        );
+                    }
+                    assert_eq!(
+                        decompress_message(&mut decompressor, empty, 64),
+                        expected,
+                        "{messages:?} {before:x?} {empty:?}"
+                    );
+                }
             }
-            assert_eq!(
-                decompress_message(&mut decompressor, &[&before], 64).unwrap(),
-                b"Hello"
-            );
-            assert_eq!(
-                decompress_message(&mut decompressor, &[], 64),
-                expected,
-                "{end:?} {before:x?}"
-            );
         }
     }
 }
