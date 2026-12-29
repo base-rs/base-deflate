@@ -1314,3 +1314,27 @@ fn pieces_that_grow_panic_and_the_next_message_starts_over() {
         second
     );
 }
+
+#[test]
+fn a_stream_that_ends_inside_the_implied_tail_goes_on_after_it() {
+    // A final stored block of one byte, `01 01 00 fe ff`, whose byte is the tail's first, `00`:
+    // the stream ends with `00 ff ff` of the tail left, which begins a stored block that the
+    // message doesn't finish.
+    let messages = Messages {
+        end: OMIT,
+        context_takeover: true,
+    };
+    // With room left after the stream's byte, so that the message can't be waiting for room.
+    for size in [2, 64] {
+        let mut decompressor =
+            MessageDecompressor::new(decompressor_options(Format::Raw, None), messages).unwrap();
+        let mut output = vec![0xaa; size];
+        assert_eq!(
+            decompressor.decompress_message([[0x01, 0x01, 0x00, 0xfe, 0xff]], &mut output),
+            Err(DecompressError::InvalidData {
+                reason: "the message ends inside a block"
+            })
+        );
+        assert_eq!(output[0], 0x00);
+    }
+}

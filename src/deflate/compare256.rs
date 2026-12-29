@@ -620,11 +620,11 @@ mod wasm32 {
             for i in 0..str1.len() {
                 str2[i] = 0;
 
-                // SAFETY: `is_enabled_simd128()` checked the simd128 target feature.
                 #[allow(
                     unused_unsafe,
                     reason = "the call is safe when simd128 is enabled at compile time"
                 )]
+                // SAFETY: `is_enabled_simd128()` checked the simd128 target feature.
                 let match_len = unsafe { compare256(&str1, &str2) };
                 assert_eq!(match_len, i);
 

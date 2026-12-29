@@ -248,10 +248,13 @@ impl NgCompressor {
         })
     }
 
-    /// zlib-ng's `deflateBound`.
-    pub fn bound(&mut self, input_size: usize) -> usize {
+    /// zlib-ng's `deflateBound`, or `None` where it wrapped in a 32-bit `c_ulong`, as on
+    /// Windows and 32-bit targets: a bound smaller than its input.
+    pub fn bound(&mut self, input_size: usize) -> Option<usize> {
         // SAFETY: the stream is initialized.
-        unsafe { ng::deflateBound(self.stream.as_mut_ptr(), input_size as ng::uLong) as usize }
+        let bound =
+            unsafe { ng::deflateBound(self.stream.as_mut_ptr(), input_size as ng::uLong) as usize };
+        (bound >= input_size).then_some(bound)
     }
 
     /// Writes a gzip header with these fields; `text` and `hcrc` are flags.
@@ -414,10 +417,11 @@ impl Drop for NgDecompressor {
     }
 }
 
-/// zlib-ng's `compressBound`.
-pub fn ng_compress_bound(input_size: usize) -> usize {
+/// zlib-ng's `compressBound`, or `None` where it wrapped, as [`NgCompressor::bound`] says.
+pub fn ng_compress_bound(input_size: usize) -> Option<usize> {
     // SAFETY: `compressBound` only computes.
-    unsafe { ng::compressBound(input_size as ng::uLong) as usize }
+    let bound = unsafe { ng::compressBound(input_size as ng::uLong) as usize };
+    (bound >= input_size).then_some(bound)
 }
 
 /// A compressor that takes the same steps as base-deflate's, to compare the two.
@@ -636,7 +640,10 @@ pub fn compress(input: &[u8], options: CompressorOptions) -> Vec<u8> {
 /// base-deflate's.
 pub fn ng_compress_flush(input: &[u8], options: CompressorOptions, flush: Flush) -> Vec<u8> {
     let mut compressor = NgCompressor::new(&options).expect("valid options");
-    let step = compressor.bound(input.len()) + 64;
+    let step = compressor
+        .bound(input.len())
+        .expect("a bound that fits a `c_ulong`")
+        + 64;
     let mut output = compress_with(&mut compressor, input, flush, step);
     patch_gzip_header(options.format, &mut output);
     output

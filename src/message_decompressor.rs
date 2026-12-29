@@ -205,12 +205,15 @@ impl MessageDecompressor {
                         .decompressor
                         .decompress_uninit(tail, &mut output[*written_size..])?;
                     *written_size += progress.written_size;
-                    position.tail_offset = if progress.read_size == 0 && self.decompressor.is_done()
-                    {
-                        SYNC_FLUSH_TAIL.len()
+                    if progress.read_size == 0 && self.decompressor.is_done() {
+                        position.tail_offset = SYNC_FLUSH_TAIL.len();
                     } else {
-                        position.tail_offset + progress.read_size
-                    };
+                        // A stream may also end inside the tail, after which the rest of it begins
+                        // another stream, as any data after a final block does.
+                        position.tail_offset += progress.read_size;
+                        let rest = &SYNC_FLUSH_TAIL[position.tail_offset..];
+                        position.tail_offset += self.feed(rest, output, written_size)?;
+                    }
                     if position.tail_offset < SYNC_FLUSH_TAIL.len() {
                         return Ok(false);
                     }

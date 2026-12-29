@@ -362,7 +362,11 @@ fn bound_counts_the_dictionary_id() {
     compressor.set_dictionary(b"a dictionary").unwrap();
     assert!(Compress::set_dictionary(&mut ng, b"a dictionary"));
     for (index, size) in [0, 1, 1000, 1 << 20].into_iter().enumerate() {
-        assert_eq!(compressor.bound(size), ng.bound(size) + 5, "{size}");
+        assert_eq!(
+            compressor.bound(size),
+            ng.bound(size).unwrap() + 5,
+            "{size}"
+        );
         assert_eq!(compressor.bound(size), without[index] + 4, "{size}");
     }
     let input = &LCET10[..1000];

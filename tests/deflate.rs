@@ -274,18 +274,18 @@ fn deflate_medium_fizzle_bug() {
 }
 
 /// `bound` is zlib-ng's `deflateBound` plus the five bytes of a sync flush's empty stored block.
+/// Not where either can't say: above half of `usize::MAX` `bound` saturates, as `bound_saturates`
+/// checks, and zlib-ng's can wrap in a 32-bit `c_ulong`.
 #[track_caller]
 fn assert_bound_correct(options: CompressorOptions, input_size: usize) {
     if !ZLIB_NG_RUNS {
         return;
     }
-    let compressor = Compressor::new(options).unwrap();
-    let mut ng = NgCompressor::new(&options).unwrap();
-    assert_eq!(
-        compressor.bound(input_size),
-        ng.bound(input_size) + 5,
-        "{options:?}, {input_size}"
-    );
+    let bound = Compressor::new(options).unwrap().bound(input_size);
+    let ng_bound = NgCompressor::new(&options).unwrap().bound(input_size);
+    if let Some(ng_bound) = ng_bound.filter(|_| bound != usize::MAX) {
+        assert_eq!(bound, ng_bound + 5, "{options:?}, {input_size}");
+    }
 }
 
 /// zlib-ng's `deflateBound` is too small for a 15-bit window with a memory level below 8, whose
@@ -301,13 +301,12 @@ fn deflate_bound_correct() {
         if options.memory_level >= 8 || options.window_bits != 15 {
             assert_bound_correct(options, input_size as usize);
         } else if ZLIB_NG_RUNS && options.level != 0 {
-            let compressor = Compressor::new(options).unwrap();
-            let mut ng = NgCompressor::new(&options).unwrap();
             let input_size = input_size as usize;
-            assert!(
-                compressor.bound(input_size) >= ng.bound(input_size) + 5,
-                "{options:?}, {input_size}"
-            );
+            let bound = Compressor::new(options).unwrap().bound(input_size);
+            let ng_bound = NgCompressor::new(&options).unwrap().bound(input_size);
+            if let Some(ng_bound) = ng_bound.filter(|_| bound != usize::MAX) {
+                assert!(bound >= ng_bound + 5, "{options:?}, {input_size}");
+            }
         }
         true
     }
@@ -433,12 +432,14 @@ fn bound_saturates() {
 #[cfg_attr(target_arch = "s390x", ignore = "zlib-ng's DFLTCC changes its bounds")]
 fn test_compress_bound() {
     fn test(input_size: u32) -> bool {
-        let compressor = Compressor::new(CompressorOptions::default()).unwrap();
         let input_size = input_size as usize;
-        assert_eq!(
-            compressor.bound(input_size),
-            ng_compress_bound(input_size) + 5
-        );
+        let bound = Compressor::new(CompressorOptions::default())
+            .unwrap()
+            .bound(input_size);
+        // Where either can say, as in `assert_bound_correct`.
+        if let Some(ng_bound) = ng_compress_bound(input_size).filter(|_| bound != usize::MAX) {
+            assert_eq!(bound, ng_bound + 5, "{input_size}");
+        }
         true
     }
     quickcheck::quickcheck(test as fn(_) -> _);
@@ -979,18 +980,25 @@ fn issue_169() {
         assert_eq!((progress.read_size, progress.written_size), (2048, 0));
         assert!(progress.finished);
 
-        // The output fills with what was held back before the rest of the input is read.
-        let progress = compressor.compress(&INPUT[2048..], &mut output[..1053], Flush::Finish);
-        assert_eq!((progress.read_size, progress.written_size), (0, 1053));
-        assert!(!progress.finished);
+        // The output fills with what was held back before the rest of the input is read. Not
+        // checked on Windows, where zlib-ng reads some of the input first, as upstream found:
+        // "libz-sys behavior is sligtly different on CI windows".
+        let first = compressor.compress(&INPUT[2048..], &mut output[..1053], Flush::Finish);
+        if !cfg!(windows) {
+            assert_eq!((first.read_size, first.written_size), (0, 1053));
+        }
+        assert!(!first.finished);
 
-        let progress = compressor.compress(&INPUT[2048..], &mut output[1053..], Flush::Finish);
-        assert_eq!((progress.read_size, progress.written_size), (67, 189));
+        let rest = &INPUT[2048 + first.read_size..];
+        let progress = compressor.compress(rest, &mut output[first.written_size..], Flush::Finish);
         assert!(progress.finished);
         assert_eq!(compressor.total_read_size(), 2115);
-        assert_eq!(compressor.total_written_size(), 1242);
+        if !cfg!(windows) {
+            assert_eq!((progress.read_size, progress.written_size), (67, 189));
+            assert_eq!(compressor.total_written_size(), 1242);
+        }
 
-        output.truncate(1242);
+        output.truncate(compressor.total_written_size() as usize);
         output
     });
     assert_eq!(decompress(&compressed, Format::Raw, 15).unwrap(), INPUT);
