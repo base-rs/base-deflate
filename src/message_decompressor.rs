@@ -98,6 +98,9 @@ impl MessageDecompressor {
     /// decompressor goes on from where it stopped. A message that would pass the options'
     /// `size_limit` returns [`DecompressError::SizeLimit`]; after any error, the decompressor
     /// returns it again until it is reset.
+    ///
+    /// As with [`Decompressor::decompress`], the bytes of `output` after `written_size` may be
+    /// changed too.
     pub fn decompress_message<I>(
         &mut self,
         fragments: I,
@@ -188,9 +191,24 @@ impl MessageDecompressor {
 
             if self.messages.end == MessageEnd::SyncFlush(Tail::Omit) {
                 // A message whose data ends at the end of a stream, with a final block, is
-                // complete without the tail, which would otherwise begin a new stream.
+                // complete without the tail, which would otherwise begin a new stream. The stream
+                // may end only after output that didn't fit is written, and the engine reads the
+                // tail only once the data has run out, so the tail is offered to the engine
+                // without starting a new stream: if the stream ends without reading any of it,
+                // the tail isn't needed.
                 if position.tail_offset == 0 && self.decompressor.is_done() {
                     position.tail_offset = SYNC_FLUSH_TAIL.len();
+                } else if position.tail_offset == 0 {
+                    let progress = self
+                        .decompressor
+                        .decompress_uninit(&SYNC_FLUSH_TAIL, &mut output[*written_size..])?;
+                    *written_size += progress.written_size;
+                    position.tail_offset = if progress.read_size == 0 && self.decompressor.is_done()
+                    {
+                        SYNC_FLUSH_TAIL.len()
+                    } else {
+                        progress.read_size
+                    };
                 }
                 let tail = &SYNC_FLUSH_TAIL[position.tail_offset..];
                 let read_size = self.feed(tail, output, written_size)?;

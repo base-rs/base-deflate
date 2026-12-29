@@ -102,6 +102,9 @@ impl Decompressor {
     /// [`Progress::finished`] says the stream has ended; the call reads no input after its end.
     /// Given more input after that, a gzip decompressor reads it as the next member, and any other
     /// returns [`DecompressError::InvalidData`].
+    ///
+    /// The output is `output[..written_size]`. The bytes after it may be changed too, since
+    /// the decompressor copies matches in whole chunks.
     pub fn decompress(
         &mut self,
         input: &[u8],

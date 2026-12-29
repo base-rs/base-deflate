@@ -100,7 +100,7 @@ impl MessageDecompressor {
     where I: IntoIterator<Item: AsRef<[u8]>>;
 }
 
-pub enum OptionsError { Level, WindowBits, MemoryLevel, HashBits, Format, Messages, Allocation }
+pub enum OptionsError { Level, WindowBits, MemoryLevel, HashBits, Messages, Allocation }
 pub enum CompressError { Finished, Dictionary, OutputTooSmall { needed_size: usize } }
 pub enum DecompressError { InvalidData { reason: &'static str }, DictionaryNeeded { dictionary_id: u32 }, Dictionary, SizeLimit }
 ```

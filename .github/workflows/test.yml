@@ -1,3 +1,6 @@
+# SECURITY: actions from GitHub (`actions/checkout`) are pinned to release tags, as in
+# `publish.yml`; every other action, and every tool this workflow installs or downloads, is
+# pinned to a commit, version or checksum.
 name: Test
 
 on:
@@ -22,7 +25,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         timeout-minutes: 5
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         timeout-minutes: 5
         with:
           components: clippy, llvm-tools-preview, rustfmt
@@ -30,10 +33,10 @@ jobs:
           cache-shared-key: coverage-cargo-bake-v1
       - name: Install Bake launcher
         timeout-minutes: 5
-        run: cargo install cargo-bake --locked
+        run: cargo install cargo-bake --version 0.4.0 --locked
       - name: Install coverage tool
         timeout-minutes: 5
-        run: cargo install cargo-llvm-cov --locked
+        run: cargo install cargo-llvm-cov --version 0.9.4 --locked
       - run: cargo fmt --all -- --check
         timeout-minutes: 5
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
@@ -69,7 +72,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         timeout-minutes: 5
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         timeout-minutes: 5
         with:
           components: clippy
@@ -153,7 +156,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         timeout-minutes: 5
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master on 2026-12-29
         timeout-minutes: 5
         with:
           toolchain: ${{ matrix.toolchain }}
@@ -168,9 +171,14 @@ jobs:
         if: matrix.target == 'wasm32-wasip1'
         timeout-minutes: 5
         run: |
-          set -o pipefail
-          curl -sSfL https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-24/wasi-sdk-24.0-x86_64-linux.tar.gz | tar xz --directory /tmp
-          curl -sSfL https://github.com/bytecodealliance/wasmtime/releases/download/v52.0.1/wasmtime-v52.0.1-x86_64-linux.tar.xz | tar xJ --directory /tmp
+          curl -sSfL -o /tmp/wasi-sdk.tar.gz https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-24/wasi-sdk-24.0-x86_64-linux.tar.gz
+          curl -sSfL -o /tmp/wasmtime.tar.xz https://github.com/bytecodealliance/wasmtime/releases/download/v52.0.1/wasmtime-v52.0.1-x86_64-linux.tar.xz
+          sha256sum --check <<'SUMS'
+          c6c38aab56e5de88adf6c1ebc9c3ae8da72f88ec2b656fb024eda8d4167a0bc5  /tmp/wasi-sdk.tar.gz
+          d9ba28a44c5eef07c6ca9290264433087895a601aef48ba7ea37d92922fdca9b  /tmp/wasmtime.tar.xz
+          SUMS
+          tar xzf /tmp/wasi-sdk.tar.gz --directory /tmp
+          tar xJf /tmp/wasmtime.tar.xz --directory /tmp
       - name: Install Arm's big-endian aarch64 toolchain
         if: matrix.target == 'aarch64_be-unknown-linux-gnu'
         timeout-minutes: 5
@@ -203,7 +211,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         timeout-minutes: 5
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master on 2026-12-29
         timeout-minutes: 5
         with:
           toolchain: nightly-2026-12-01
@@ -234,13 +242,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         timeout-minutes: 5
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master on 2026-12-29
         timeout-minutes: 5
         with:
           toolchain: nightly-2026-12-01
       - name: Install cargo-fuzz
         timeout-minutes: 5
-        run: cargo install cargo-fuzz --locked
+        run: cargo install cargo-fuzz --version 0.13.2 --locked
       - name: Run each fuzz target for 30 seconds
         timeout-minutes: 10
         run: |
@@ -261,7 +269,7 @@ jobs:
           version=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
           test -n "$version" || { echo "Cargo.toml declares no rust-version" >&2; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master on 2026-12-29
         timeout-minutes: 5
         with:
           toolchain: ${{ steps.rust-version.outputs.version }}
@@ -281,13 +289,13 @@ jobs:
           # Copyright lines come from the full history of the commits under review, not of GitHub's merge commit.
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         timeout-minutes: 5
         with:
           cache-shared-key: license-cargo-bake-v1
       - name: Install Bake launcher
         timeout-minutes: 5
-        run: cargo install cargo-bake --locked
+        run: cargo install cargo-bake --version 0.4.0 --locked
       - name: Check license files and Rust source headers
         timeout-minutes: 5
         run: cargo bake --locked license:check
@@ -301,13 +309,13 @@ jobs:
         with:
           # The check compares the commits under review with their base.
           fetch-depth: 0
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         timeout-minutes: 5
         with:
           cache-shared-key: releases-cargo-bake-v1
       - name: Install Bake launcher
         timeout-minutes: 5
-        run: cargo install cargo-bake --locked
+        run: cargo install cargo-bake --version 0.4.0 --locked
       - name: Reject hand edits to the generated release notes
         timeout-minutes: 5
         env:

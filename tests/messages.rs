@@ -387,7 +387,14 @@ fn final_blocks_keep_the_window() {
         final_block_stream(first, b""),
         final_block_stream(second, first),
     ];
-    for step in [1, 64] {
+    // Every output split: when the final block's output doesn't fit, the decompressor must
+    // write it out before it can tell that no tail follows. Miri tries a few.
+    let steps: Vec<usize> = if cfg!(miri) {
+        vec![1, 2, 7, 16, 64]
+    } else {
+        (1..=48).chain([64]).collect()
+    };
+    for &step in &steps {
         let messages = Messages {
             end: OMIT,
             context_takeover: true,
@@ -1239,5 +1246,71 @@ fn the_types_debug() {
     assert_eq!(
         OptionsError::Allocation.to_string(),
         "the options need a larger allocation"
+    );
+}
+
+/// Pieces whose every clone yields more than the one before: an iterator `compress_message` can't
+/// size from its first pass.
+#[derive(Clone)]
+struct Growing {
+    passes: std::rc::Rc<std::cell::Cell<usize>>,
+    started: bool,
+}
+
+impl Iterator for Growing {
+    type Item = Vec<u8>;
+
+    fn next(&mut self) -> Option<Vec<u8>> {
+        if self.started {
+            return None;
+        }
+        self.started = true;
+        let pass = self.passes.get();
+        self.passes.set(pass + 1);
+        // Too varied to compress much.
+        Some(
+            (0..64 << (8 * pass))
+                .map(|i: u32| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
+                .collect(),
+        )
+    }
+}
+
+#[test]
+fn pieces_that_grow_panic_and_the_next_message_starts_over() {
+    let messages = Messages {
+        end: OMIT,
+        context_takeover: true,
+    };
+    let mut compressor = MessageCompressor::new(compressor_options(Format::Raw), messages).unwrap();
+    let mut decompressor =
+        MessageDecompressor::new(decompressor_options(Format::Raw, None), messages).unwrap();
+    let mut payload = vec![0; compressor.bound(64)];
+    let first = b"Hello, hello, hello, hello.";
+    let size = compressor.compress_message([first], &mut payload).unwrap();
+    assert_eq!(
+        decompress_message(&mut decompressor, &[&payload[..size]], 64).unwrap(),
+        first
+    );
+
+    let growing = Growing {
+        passes: Default::default(),
+        started: false,
+    };
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        compressor.compress_message(growing, &mut payload)
+    }))
+    .unwrap_err();
+    assert_eq!(
+        panic.downcast_ref::<&str>(),
+        Some(&"the message's pieces yielded more bytes the second time")
+    );
+
+    // The unfinished message was never sent, so the next one may not refer to it, or continue it.
+    let second = b"Hello, hello, hello, hello, again.";
+    let size = compressor.compress_message([second], &mut payload).unwrap();
+    assert_eq!(
+        decompress_message(&mut decompressor, &[&payload[..size]], 64).unwrap(),
+        second
     );
 }

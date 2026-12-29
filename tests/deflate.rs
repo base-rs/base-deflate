@@ -430,7 +430,7 @@ fn bound_saturates() {
 /// `compressBound`, which is `deflateBound` with the default options.
 #[test]
 #[cfg_attr(miri, ignore = "calls zlib-ng")]
-#[cfg_attr(target_endian = "big", ignore = "zlib-ng's DFLTCC changes its bounds")]
+#[cfg_attr(target_arch = "s390x", ignore = "zlib-ng's DFLTCC changes its bounds")]
 fn test_compress_bound() {
     fn test(input_size: u32) -> bool {
         let compressor = Compressor::new(CompressorOptions::default()).unwrap();

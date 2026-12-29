@@ -54,6 +54,11 @@ pub(crate) type Pos = u16;
 ///
 /// The input and output are pointers because the engine advances through them as it goes;
 /// `Compressor` sets them from slices before each call and clears them after it.
+///
+/// Safety invariant: whenever the engine runs, `next_in` is valid for reading `avail_in` bytes
+/// and `next_out` for writing `avail_out` bytes, which may be uninitialized, and neither overlaps
+/// the state. Whoever sets them keeps it: [`deflate`]'s caller for the caller's slices, and
+/// [`set_dictionary`] while it reads the dictionary. The engine keeps it as it advances.
 pub(crate) struct DeflateStream<'a> {
     pub(crate) next_in: *mut u8,
     pub(crate) avail_in: u32,
@@ -337,6 +342,8 @@ pub(crate) fn set_dictionary(stream: &mut DeflateStream, mut dictionary: &[u8]) 
     // insert dictionary into window and hash
     let avail = stream.avail_in;
     let next = stream.next_in;
+    // The `DeflateStream` invariant holds for the dictionary, borrowed for this call, until the
+    // caller's input is put back below.
     stream.avail_in = dictionary.len() as _;
     stream.next_in = dictionary.as_ptr() as *mut u8;
     fill_window::<0>(stream);
@@ -1289,7 +1296,8 @@ pub(crate) fn read_buf_window(stream: &mut DeflateStream, offset: usize, size: u
         // we likely cannot fuse the crc32 and the copy here because the input can be changed by
         // a concurrent thread. Therefore it cannot be converted into a slice!
         let window = &mut stream.state.window;
-        // SAFETY: len is bounded by avail_in, so this copy is in bounds.
+        // SAFETY: by the `DeflateStream` invariant `next_in` is valid for reading `avail_in`
+        // bytes, of which `len` is at most; the window has `offset + len` bytes.
         unsafe { window.copy_and_initialize(offset..offset + len, stream.next_in) };
 
         let state = &mut *stream.state;
@@ -1299,14 +1307,16 @@ pub(crate) fn read_buf_window(stream: &mut DeflateStream, offset: usize, size: u
         // we likely cannot fuse the adler32 and the copy here because the input can be changed by
         // a concurrent thread. Therefore it cannot be converted into a slice!
         let window = &mut stream.state.window;
-        // SAFETY: len is bounded by avail_in, so this copy is in bounds.
+        // SAFETY: by the `DeflateStream` invariant `next_in` is valid for reading `avail_in`
+        // bytes, of which `len` is at most; the window has `offset + len` bytes.
         unsafe { window.copy_and_initialize(offset..offset + len, stream.next_in) };
 
         let data = &stream.state.window.filled()[offset..][..len];
         stream.adler = adler32(stream.adler, data);
     } else {
         let window = &mut stream.state.window;
-        // SAFETY: len is bounded by avail_in, so this copy is in bounds.
+        // SAFETY: by the `DeflateStream` invariant `next_in` is valid for reading `avail_in`
+        // bytes, of which `len` is at most; the window has `offset + len` bytes.
         unsafe { window.copy_and_initialize(offset..offset + len, stream.next_in) };
     }
 
@@ -2054,7 +2064,14 @@ pub(crate) fn flush_block_only(stream: &mut DeflateStream, is_last: bool) {
     flush_pending(stream)
 }
 
-pub(crate) fn deflate(stream: &mut DeflateStream, flush: DeflateFlush) -> ReturnCode {
+/// Compresses from the stream's input into its output.
+///
+/// # Safety
+///
+/// `stream.next_in` must be valid for reading `stream.avail_in` bytes, and `stream.next_out` for
+/// writing `stream.avail_out` bytes, which may be uninitialized, for the whole call; this is the
+/// [`DeflateStream`] invariant that the engine relies on.
+pub(crate) unsafe fn deflate(stream: &mut DeflateStream, flush: DeflateFlush) -> ReturnCode {
     // `Compressor` refuses anything but `Finish` with no input once the stream is finishing, and
     // calls with room for output, so zlib's errors for these can't happen.
     debug_assert!(stream.state.status != Status::Finish || flush == DeflateFlush::Finish);
@@ -2270,7 +2287,9 @@ pub(crate) fn flush_pending(stream: &mut DeflateStream) {
     }
 
     trace!("\n[FLUSH {len} bytes]");
-    // SAFETY: len is min(pending, stream.avail_out), so we won't overrun next_out.
+    // SAFETY: by the `DeflateStream` invariant `next_out` is valid for writing `avail_out` bytes,
+    // and `len` is at most that; the pending buffer is the state's, which `next_out` doesn't
+    // overlap.
     unsafe { core::ptr::copy_nonoverlapping(pending.as_ptr(), stream.next_out, len) };
 
     stream.next_out = stream.next_out.wrapping_add(len);
@@ -2602,7 +2621,8 @@ mod test {
         stream.avail_in = input.len() as u32;
         stream.next_out = output.as_mut_ptr();
         stream.avail_out = output.len() as u32;
-        assert_eq!(deflate(&mut stream, flush), ReturnCode::Ok);
+        // SAFETY: the input and output are the slices above, live for the call.
+        assert_eq!(unsafe { deflate(&mut stream, flush) }, ReturnCode::Ok);
         assert_eq!(stream.avail_in, 0);
         output.truncate(output.len() - stream.avail_out as usize);
         output

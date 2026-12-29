@@ -1152,9 +1152,10 @@ fn test_dict_inflate() {
                 Err(error) => panic!("{error:?}"),
             }
         }
-        output
+        // Bytes after the output may differ: base-deflate copies matches in whole chunks.
+        output[..written_size].to_vec()
     });
-    assert_eq!(output[..hello.len()], *hello);
+    assert_eq!(output, *hello);
 }
 
 mod stable_interface {

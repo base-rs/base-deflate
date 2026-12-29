@@ -99,6 +99,11 @@ impl MessageCompressor {
     /// `output` must have at least [`MessageCompressor::bound`] of the message's size; otherwise
     /// the call returns [`CompressError::OutputTooSmall`] before reading anything. The input is
     /// iterated twice, to total its size and to compress it.
+    ///
+    /// # Panics
+    ///
+    /// If the second iteration yields more bytes than the first, so that `output` has less room
+    /// than the message needs. The next message then starts a new stream.
     pub fn compress_message<I>(
         &mut self,
         input: I,
@@ -137,6 +142,8 @@ impl MessageCompressor {
         if self.reset_pending {
             self.compressor.reset();
         }
+        // Until the message is whole, so that one left unfinished by a panic isn't continued.
+        self.reset_pending = true;
         self.compressor.clear_flush();
         let end = match self.messages.end {
             MessageEnd::SyncFlush(_) => Flush::Sync,
@@ -162,7 +169,7 @@ impl MessageCompressor {
                     break;
                 }
                 if progress.read_size + progress.written_size == 0 {
-                    unreachable!("a message's output had less room than `bound` promised");
+                    panic!("the message's pieces yielded more bytes the second time");
                 }
             }
             if last {

@@ -23,6 +23,10 @@ mod avx512;
 mod avx512_vnni;
 mod generic;
 #[cfg(all(target_arch = "loongarch64", feature = "lsx"))]
+#[allow(
+    clippy::incompatible_msrv,
+    reason = "the `lsx` feature needs Rust 1.101, which made LoongArch's intrinsics stable"
+)]
 mod lsx;
 #[cfg(target_arch = "aarch64")]
 mod neon;

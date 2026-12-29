@@ -189,9 +189,9 @@ impl Compressor {
             self.stream.next_out = output.as_mut_ptr().cast();
             self.stream.avail_out = output_size as u32;
 
-            // The engine reads `avail_in` bytes from `next_in` and writes at most `avail_out`
-            // bytes at `next_out`, which come from the slices above.
-            let code = deflate::deflate(&mut self.stream, engine_flush);
+            // SAFETY: `next_in` and `next_out` come from the slices above, borrowed for this call,
+            // with their sizes, and they can't overlap the compressor's own state.
+            let code = unsafe { deflate::deflate(&mut self.stream, engine_flush) };
             debug_assert!(matches!(
                 code,
                 ReturnCode::Ok | ReturnCode::StreamEnd | ReturnCode::BufError

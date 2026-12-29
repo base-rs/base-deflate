@@ -282,13 +282,13 @@ impl<'a> State<'a> {
         matches!(self.mode, Mode::Done)
     }
 
-    /// Whether the stream is between blocks, or has ended, rather than inside a block or a
-    /// header or trailer.
     /// The size of the allocation that holds the state and the window.
     pub(crate) fn allocation_size(&self) -> usize {
         self.total_allocation_size
     }
 
+    /// Whether the stream is between blocks, or has ended, rather than inside a block or a
+    /// header or trailer.
     pub(crate) fn is_between_blocks(&self) -> bool {
         matches!(self.mode, Mode::Type | Mode::TypeDo | Mode::Done)
     }

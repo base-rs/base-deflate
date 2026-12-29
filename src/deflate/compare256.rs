@@ -456,6 +456,10 @@ mod avx512 {
 }
 
 #[cfg(all(target_arch = "loongarch64", feature = "lsx"))]
+#[allow(
+    clippy::incompatible_msrv,
+    reason = "the `lsx` feature needs Rust 1.101, which made LoongArch's intrinsics stable"
+)]
 mod lsx {
     use core::arch::loongarch64::{lsx_vld, lsx_vmskltz_b, lsx_vpickve2gr_w, lsx_vseq_b};
 
@@ -513,7 +517,9 @@ mod lsx {
 
 #[cfg(all(target_arch = "powerpc64", feature = "altivec"))]
 mod power9 {
-    use core::arch::powerpc64::{vec_cmpne, vec_cntlz_lsbb, vec_xl, vector_unsigned_char};
+    use core::arch::powerpc64::{
+        vec_cmpne, vec_cntlz_lsbb, vec_xl, vector_bool_char, vector_unsigned_char,
+    };
     use core::mem::transmute;
 
     #[target_feature(enable = "power9-vector")]
@@ -539,7 +545,9 @@ mod power9 {
 
                 // ...therefore the number of consecutive bytes where the LSB
                 // is zero is the length of the match
-                let match_len = vec_cntlz_lsbb(transmute::<_, vector_unsigned_char>(vc)) as usize;
+                let match_len =
+                    vec_cntlz_lsbb(transmute::<vector_bool_char, vector_unsigned_char>(vc))
+                        as usize;
 
                 if match_len != 16 {
                     return len + match_len;
@@ -613,6 +621,10 @@ mod wasm32 {
                 str2[i] = 0;
 
                 // SAFETY: `is_enabled_simd128()` checked the simd128 target feature.
+                #[allow(
+                    unused_unsafe,
+                    reason = "the call is safe when simd128 is enabled at compile time"
+                )]
                 let match_len = unsafe { compare256(&str1, &str2) };
                 assert_eq!(match_len, i);
 

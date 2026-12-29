@@ -33,7 +33,7 @@ std = []
 vpclmulqdq = []
 # Uses AVX-512 for CRC-32 and Adler-32.
 avx512 = ["vpclmulqdq"]
-# Uses LSX on LoongArch; stable from Rust 1.102.
+# Uses LSX on LoongArch; needs Rust 1.101, past the minimum version.
 lsx = []
 # Uses AltiVec, VSX and POWER9 vector instructions on PowerPC; needs a nightly compiler.
 altivec = []

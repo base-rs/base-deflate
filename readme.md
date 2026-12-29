@@ -41,6 +41,10 @@ assert_eq!(&output[..progress.written_size], input);
 
 The [interface design](design/interface.md) describes the stream interface and the message one for WebSocket; [HTTP](design/http.md) shows response and request bodies, events, `Content-Encoding: deflate`, precompressed assets and pooling; [sizing](design/sizing.md) gives the memory each option takes; [upstream](design/upstream.md) says what changed from zlib-rs and how its later changes are brought in; and [removed features](design/removed.md) lists what zlib's C interface had that this crate doesn't.
 
+## Licence
+
+The package is under `MIT AND Zlib`. The code from zlib-rs, which is the engine (`src/deflate*`, `src/inflate*`, `src/adler32*`, `src/crc32*` and their supporting files), its test data and the tests ported from it, is under the zlib License, in [license-zlib.md](license-zlib.md), as is any file that mixes it with new code. The rest, the interface, the message layer, the design documents and the tests and fuzz targets written for base-deflate, is under the MIT License, in [license.md](license.md). Each file's header names its licence, and [upstream](design/upstream.md#licences) lists the files.
+
 ## Releases
 
 <!-- bake-readme:releases:start -->

@@ -385,7 +385,8 @@ mod test {
         let mut output = [0u8; 64];
         stream.next_out = output.as_mut_ptr();
         stream.avail_out = output.len() as u32;
-        deflate(&mut stream, DeflateFlush::NoFlush);
+        // SAFETY: the input and output are the buffers above, live for the call.
+        unsafe { deflate(&mut stream, DeflateFlush::NoFlush) };
         stream.next_in = core::ptr::null_mut();
         stream.next_out = core::ptr::null_mut();
 

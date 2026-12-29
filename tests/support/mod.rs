@@ -90,13 +90,17 @@ struct Stream(Box<MaybeUninit<ng::z_stream>>);
 
 impl Stream {
     fn zeroed() -> Self {
-        Self(Box::new_zeroed())
+        Self(Box::new(MaybeUninit::zeroed()))
     }
 
     fn as_mut_ptr(&mut self) -> *mut ng::z_stream {
         self.0.as_mut_ptr()
     }
 
+    #[allow(
+        clippy::unnecessary_cast,
+        reason = "`adler` is a 64-bit `c_ulong` on 64-bit Unix and 32-bit elsewhere"
+    )]
     fn adler(&self) -> u32 {
         // SAFETY: the pointer is to a live, zeroed or zlib-ng-initialized stream, and the field is
         // an integer, which every bit pattern is.
