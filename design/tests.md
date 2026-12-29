@@ -8,6 +8,8 @@ The integration tests are zlib-rs's `test-libz-rs-sys` suite, ported from zlib's
 | `tests/inflate.rs` | 95 | Decompression, compared with zlib-ng call by call. |
 | `tests/end_to_end.rs` | 3 | Every option, with zlib-ng on either side. |
 | `tests/zlib_ng_cve.rs` | 3 | zlib-ng's regression inputs. |
+| `tests/deflate_paths.rs` | 9 | Added for coverage: compression paths the port leaves out, compared with zlib-ng. |
+| `tests/inflate_paths.rs` | 6 | Added for coverage: decompression paths the port leaves out, on hand-built streams, compared with zlib-ng. |
 | `tests/support/mod.rs` | | zlib-ng behind a safe interface shaped like base-deflate's, and the shared helpers. |
 | `tests/smoke.rs` | 4 | Kept: single calls into `bound` with each hash table size, one-byte sync-flush output, and gzip members followed by garbage, which the port doesn't cover. |
 
@@ -47,6 +49,12 @@ let options = CompressorOptions { level: 0, memory_level: 5, strategy: Strategy:
 assert_eq!(Compressor::new(options).unwrap().bound(4294967289), 4464836616); // zlib-ng's plus 5 is 4831838215.
 ```
 
+**Flushes that fill the output.** When a flush call returns with no room left, zlib-ng can't tell whether the flush is done, and on the next call writes another empty stored block (or, for a partial flush, another empty fixed block); `Compressor` knows, says `finished`, and writes nothing more. So flushes into small output are compared with zlib-ng given all the room it needs, where the output doesn't depend on the room (`flushes_into_small_output_match_zlib_ng`).
+
+**`total_in` at `Z_NEED_DICT`.** zlib-ng returns `Z_NEED_DICT` before it counts the zlib header in `total_in`; `Decompressor::total_read_size` counts the 6 bytes it read.
+
+**A lower-ranked flush with nothing to do never finishes.** After a flush, a flush of lower rank with no input (block, then partial, then sync, then full) has nothing to write: zlib-ng returns `Z_BUF_ERROR`, which zlib's callers read as done, but `Compressor` reports the call as not finished however often it is repeated, so a caller looping until `finished` never stops. `lower_ranked_flush_after_a_flush_finishes` (`deflate_paths.rs`) shows it, ignored; the fix belongs in `Compressor`.
+
 `deflate_bound_correct` compares with zlib-ng's plus 5 where they agree and checks `bound` is not smaller above level 0 elsewhere; `deflate_bound_correct_memory_level_8_or_9` runs it with only the levels where they agree; `bound_holds_for_incompressible_input` compresses random bytes in one call into output of exactly `bound` for every format, level, window, memory level and strategy.
 
 ## What replaced the C interface's checks
@@ -81,6 +89,14 @@ Tests that used a removed function keep their name and test what is left; the fu
 
 - `cross_compatibility` (`end_to_end.rs`): base-deflate's output with its default hash table decompresses with zlib-ng, and zlib-ng's with base-deflate, for raw, zlib and gzip, levels 0 to 9, window bits 9 to 15 and memory levels 1 to 9, 1890 settings; the strategy turns with the other options. The input is 20 KiB of text and noise. `cross_compatibility_window_bits_8` does zlib with window bits 8 at each level.
 - `deflate_bound_correct_memory_level_8_or_9`, `bound_holds_for_incompressible_input`, `set_dictionary_errors` and `finished_stream` (`deflate.rs`), described above.
+
+### For coverage
+
+Added to reach the engine's code that the port didn't, each checked against zlib-ng or a definition rather than only run:
+
+- `deflate_paths.rs`: every level, strategy and flush between 1000-byte pieces into 7- and 61-byte output steps, with memory level 1 for frequent block ends (the algorithms' block ends and full-output returns), compared with zlib-ng where the bytes don't depend on the room and read back by both decompressors always; the same with base-deflate's own hash table and a full flush, read back; one byte per sync flush; level 0 pieces that slide a 512-byte window; a partial flush after a block flush; dictionaries larger than the window's buffer, raw and zlib; `bound` with a zlib dictionary's 4 bytes; calls with nothing to do.
+- `inflate_paths.rs`, with a small DEFLATE bit writer: gzip names and comments split across calls; stored, fixed and dynamic blocks and a zlib dictionary a byte at a time, with calls that bring no input or have no room between; code length repeats (16 and 17) past the end; fixed distance codes 30 and 31 and literal/length codes 286 and 287 at every bit alignment and in the fast path; 15-bit distance codes with 13 extra bits that leave the fast path's bit buffer with fewer bits than the literal/length table's; dictionaries given before they were asked for, or the wrong one.
+- Unit tests in the engine: the CRC-32 tables built at run time against the compile-time ones and known values (`crc32/braid.rs`), the static Huffman trees against the canonical fixed codes of RFC 1951 (`deflate/trees_tbl.rs`), `Pending::rewind` (`deflate/pending.rs`), literal/length tables too large for `ENOUGH_LENS` (`inflate/inftrees.rs`), the engine's option to leave out a sync flush's stored lengths (`deflate.rs`), Adler-32 of inputs longer than `NMAX` against the definition (`adler32/generic.rs`), and `__m256i_literal`'s byte order (`adler32/avx2.rs`).
 
 ## Left out
 
