@@ -35,6 +35,10 @@ fn cve_test(input: &[u8]) {
 
 #[test]
 #[cfg_attr(miri, ignore = "calls zlib-ng")]
+#[cfg_attr(
+    all(target_arch = "aarch64", target_endian = "big"),
+    ignore = "zlib-ng is wrong on big-endian aarch64"
+)]
 fn zlib_ng_cve_2018_25032_default() {
     const DEFAULT: &str = include_str!("data/zlib-ng/CVE-2018-25032/default.txt");
     cve_test(DEFAULT.as_bytes())
@@ -42,6 +46,10 @@ fn zlib_ng_cve_2018_25032_default() {
 
 #[test]
 #[cfg_attr(miri, ignore = "calls zlib-ng")]
+#[cfg_attr(
+    all(target_arch = "aarch64", target_endian = "big"),
+    ignore = "zlib-ng is wrong on big-endian aarch64"
+)]
 fn zlib_ng_cve_2018_25032_fixed() {
     const FIXED: &str = include_str!("data/zlib-ng/CVE-2018-25032/fixed.txt");
     cve_test(FIXED.as_bytes())
@@ -49,6 +57,10 @@ fn zlib_ng_cve_2018_25032_fixed() {
 
 #[test]
 #[cfg_attr(miri, ignore = "calls zlib-ng")]
+#[cfg_attr(
+    all(target_arch = "aarch64", target_endian = "big"),
+    ignore = "zlib-ng is wrong on big-endian aarch64"
+)]
 fn zlib_ng_gh_382() {
     const DEFNEG: &[u8] = include_bytes!("data/zlib-ng/GH-382/defneg3.dat");
     cve_test(DEFNEG)

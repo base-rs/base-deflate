@@ -16,7 +16,7 @@ use base_deflate::{
     CompressError, Compressor, CompressorOptions, Flush, Format, OptionsError, Strategy,
 };
 use support::{
-    Code, Compress, NgCompressor, NgGzipHeader, compress, compress_with, decompress,
+    Code, Compress, NgCompressor, NgGzipHeader, ZLIB_NG_RUNS, compress, compress_with, decompress,
     decompress_with, ng_compress, ng_compress_bound, ng_decompress, ng_hash, patch_gzip_header,
     same_compression, same_decompression,
 };
@@ -60,7 +60,7 @@ fn assert_round_trips(input: &[u8], options: CompressorOptions) {
         decompress(&compressed, options.format, window_bits).unwrap(),
         input
     );
-    if !cfg!(miri) {
+    if ZLIB_NG_RUNS {
         assert_eq!(
             ng_decompress(&compressed, options.format, window_bits).unwrap(),
             input
@@ -71,6 +71,10 @@ fn assert_round_trips(input: &[u8], options: CompressorOptions) {
 /// A sanity check that the comparisons are with zlib-ng.
 #[test]
 #[cfg_attr(miri, ignore = "calls zlib-ng")]
+#[cfg_attr(
+    all(target_arch = "aarch64", target_endian = "big"),
+    ignore = "zlib-ng is wrong on big-endian aarch64"
+)]
 fn comparing_with_zlib_ng() {
     // SAFETY: `zlibVersion` returns a static, nul-terminated string.
     let version = unsafe { core::ffi::CStr::from_ptr(libz_sys::zlibVersion()) };
@@ -272,7 +276,7 @@ fn deflate_medium_fizzle_bug() {
 /// `bound` is zlib-ng's `deflateBound` plus the five bytes of a sync flush's empty stored block.
 #[track_caller]
 fn assert_bound_correct(options: CompressorOptions, input_size: usize) {
-    if cfg!(miri) {
+    if !ZLIB_NG_RUNS {
         return;
     }
     let compressor = Compressor::new(options).unwrap();
@@ -296,7 +300,7 @@ fn deflate_bound_correct() {
         let options = options.0;
         if options.memory_level >= 8 || options.window_bits != 15 {
             assert_bound_correct(options, input_size as usize);
-        } else if !cfg!(miri) && options.level != 0 {
+        } else if ZLIB_NG_RUNS && options.level != 0 {
             let compressor = Compressor::new(options).unwrap();
             let mut ng = NgCompressor::new(&options).unwrap();
             let input_size = input_size as usize;
@@ -426,6 +430,10 @@ fn bound_saturates() {
 /// `compressBound`, which is `deflateBound` with the default options.
 #[test]
 #[cfg_attr(miri, ignore = "calls zlib-ng")]
+#[cfg_attr(
+    all(target_arch = "aarch64", target_endian = "big"),
+    ignore = "zlib-ng is wrong on big-endian aarch64"
+)]
 #[cfg_attr(target_endian = "big", ignore = "zlib-ng's DFLTCC changes its bounds")]
 fn test_compress_bound() {
     fn test(input_size: u32) -> bool {
@@ -583,6 +591,10 @@ fn test_deflate_copy_large() {
 /// header fields, so zlib-ng writes them, and the decompressor must skip them.
 #[test]
 #[cfg_attr(miri, ignore = "calls zlib-ng")]
+#[cfg_attr(
+    all(target_arch = "aarch64", target_endian = "big"),
+    ignore = "zlib-ng is wrong on big-endian aarch64"
+)]
 fn gzip_with_header() {
     let options = CompressorOptions {
         format: Format::Gzip,
@@ -613,7 +625,7 @@ mod fuzz_based_tests {
     /// that the output with the default hash table round-trips.
     fn fuzz_based_test(input: &[u8], options: CompressorOptions, expected: &[u8]) {
         let rs = compress(input, ng_hash(options));
-        if !cfg!(miri) {
+        if ZLIB_NG_RUNS {
             assert_eq!(rs, ng_compress(input, ng_hash(options)));
         }
         if !expected.is_empty() {
@@ -1402,7 +1414,7 @@ fn invalid_options() {
             }),
             OptionsError::WindowBits
         );
-        if !cfg!(miri) {
+        if ZLIB_NG_RUNS {
             let ng_options = CompressorOptions {
                 format,
                 window_bits: 8,

@@ -231,14 +231,13 @@ mod tests {
 
     quickcheck::quickcheck! {
         #[cfg(target_arch = "aarch64")]
-        fn crc32_acle_aarch64_is_crc32fast(v: Vec<u8>, start: u32) -> bool {
-            let mut h = crc32fast::Hasher::new_with_initial(start);
-            h.update(&v);
+        fn crc32_acle_aarch64_is_the_reference(v: Vec<u8>, start: u32) -> bool {
+            let expected = crate::crc32::reference(start, &v);
 
             // SAFETY: this test assumes the CPU supports the crc target feature, which every
             // ARMv8.1-A CPU does; unlike the tests below, it does not check `is_enabled_crc()`.
             let a = unsafe { crc32_acle_aarch64(start, &v) };
-            let b = h.finalize();
+            let b = expected;
 
             a == b
         }

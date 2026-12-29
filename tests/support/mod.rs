@@ -644,9 +644,17 @@ pub fn ng_compress(input: &[u8], options: CompressorOptions) -> Vec<u8> {
     ng_compress_flush(input, options, Flush::Finish)
 }
 
+/// Whether the comparisons run zlib-ng. Not under Miri, which can't call C, nor on big-endian
+/// aarch64, where zlib-ng's ARM code is wrong: `crc32_armv8.c`, for one, passes words to
+/// `__crc32d` in native byte order. The tests that call zlib-ng directly are ignored in both.
+pub const ZLIB_NG_RUNS: bool = !cfg!(any(
+    miri,
+    all(target_arch = "aarch64", target_endian = "big")
+));
+
 /// Runs the same compression steps with base-deflate and zlib-ng, both with zlib-ng's hash table,
-/// checks that they wrote the same bytes, the gzip header patched, and returns them. Under Miri,
-/// only base-deflate runs.
+/// checks that they wrote the same bytes, the gzip header patched, and returns them. Where
+/// [`ZLIB_NG_RUNS`] is false, only base-deflate runs.
 #[track_caller]
 pub fn same_compression(
     options: CompressorOptions,
@@ -654,8 +662,7 @@ pub fn same_compression(
 ) -> Vec<u8> {
     let options = ng_hash(options);
     let rs = steps(&mut Compressor::new(options).expect("valid options"));
-    // Miri can't call C.
-    if cfg!(miri) {
+    if !ZLIB_NG_RUNS {
         return rs;
     }
     let mut ng = steps(&mut NgCompressor::new(&options).expect("valid options"));
@@ -665,7 +672,8 @@ pub fn same_compression(
 }
 
 /// Runs the same decompression steps with base-deflate and zlib-ng, checks that they did the
-/// same, and returns what base-deflate did. Under Miri, only base-deflate runs.
+/// same, and returns what base-deflate did. Where [`ZLIB_NG_RUNS`] is false, only base-deflate
+/// runs.
 #[track_caller]
 pub fn same_decompression<T: PartialEq + core::fmt::Debug>(
     format: Format,
@@ -678,7 +686,7 @@ pub fn same_decompression<T: PartialEq + core::fmt::Debug>(
         size_limit: None,
     };
     let rs = steps(&mut Decompressor::new(options).expect("valid options"));
-    if cfg!(miri) {
+    if !ZLIB_NG_RUNS {
         return rs;
     }
     let ng = steps(&mut NgDecompressor::new(format, window_bits).expect("valid options"));

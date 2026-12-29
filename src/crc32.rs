@@ -136,6 +136,30 @@ impl Crc32Fold {
     }
 }
 
+/// The CRC-32 the tests check against: crc32fast's.
+#[cfg(test)]
+#[cfg(not(all(target_arch = "aarch64", target_endian = "big")))]
+pub(crate) fn reference(start: u32, data: &[u8]) -> u32 {
+    let mut hasher = crc32fast::Hasher::new_with_initial(start);
+    hasher.update(data);
+    hasher.finalize()
+}
+
+/// The CRC-32 the tests check against on big-endian aarch64, where crc32fast is wrong: it passes
+/// words to `__crc32d` in native byte order. The definition, a bit at a time.
+#[cfg(test)]
+#[cfg(all(target_arch = "aarch64", target_endian = "big"))]
+pub(crate) fn reference(start: u32, data: &[u8]) -> u32 {
+    let mut crc = !start;
+    for &byte in data {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg());
+        }
+    }
+    !crc
+}
+
 #[cfg(test)]
 mod test {
     use braid::crc32_braid;
@@ -213,9 +237,8 @@ mod test {
     #[test]
     fn test_crc32_fold() {
         // input large enough to trigger the SIMD
-        let mut h = crc32fast::Hasher::new_with_initial(CRC32_INITIAL_VALUE);
-        h.update(&INPUT);
-        assert_eq!(crc32(CRC32_INITIAL_VALUE, &INPUT), h.finalize());
+        let expected = crate::crc32::reference(CRC32_INITIAL_VALUE, &INPUT);
+        assert_eq!(crc32(CRC32_INITIAL_VALUE, &INPUT), expected);
     }
 
     #[test]
@@ -223,11 +246,10 @@ mod test {
         // SIMD algorithm is sensitive to alignment;
         for i in 0..16 {
             for start in [CRC32_INITIAL_VALUE, 42] {
-                let mut h = crc32fast::Hasher::new_with_initial(start);
-                h.update(&INPUT[i..]);
+                let expected = crate::crc32::reference(start, &INPUT[i..]);
                 assert_eq!(
                     crc32(start, &INPUT[i..]),
-                    h.finalize(),
+                    expected,
                     "offset = {i}, start = {start}"
                 );
             }
@@ -235,12 +257,11 @@ mod test {
     }
 
     quickcheck::quickcheck! {
-        fn crc_fold_is_crc32fast(v: Vec<u8>, start: u32) -> bool {
-            let mut h = crc32fast::Hasher::new_with_initial(start);
-            h.update(&v);
+        fn crc_fold_is_the_reference(v: Vec<u8>, start: u32) -> bool {
+            let expected = crate::crc32::reference(start, &v);
 
             let a = crc32(start, &v) ;
-            let b = h.finalize();
+            let b = expected;
 
             a == b
         }

@@ -10,8 +10,8 @@ mod support;
 
 use base_deflate::{Compressor, CompressorOptions, Decompressor, Flush, Format, Strategy};
 use support::{
-    Compress, NgCompressor, NgDecompressor, STRATEGIES, compress_with, decompress, decompress_with,
-    decompressor_options, ng_decompress, ng_hash, same_compression,
+    Compress, NgCompressor, NgDecompressor, STRATEGIES, ZLIB_NG_RUNS, compress_with, decompress,
+    decompress_with, decompressor_options, ng_decompress, ng_hash, same_compression,
 };
 
 const LCET10: &[u8] = include_bytes!("data/lcet10.txt");
@@ -88,6 +88,10 @@ fn compress_stepped(
 /// output is read back.
 #[test]
 #[cfg_attr(miri, ignore = "slow")]
+#[cfg_attr(
+    all(target_arch = "aarch64", target_endian = "big"),
+    ignore = "zlib-ng is wrong on big-endian aarch64"
+)]
 fn flushes_into_small_output_match_zlib_ng() {
     let input = mixed_input();
     for (window_bits, memory_level, output_step) in [(9, 1, 7), (15, 8, 61)] {
@@ -165,11 +169,13 @@ fn flushes_with_own_hash_table_round_trip() {
                         input,
                         "{context}"
                     );
-                    assert_eq!(
-                        ng_decompress(&compressed, Format::Zlib, window_bits).unwrap(),
-                        input,
-                        "{context}"
-                    );
+                    if ZLIB_NG_RUNS {
+                        assert_eq!(
+                            ng_decompress(&compressed, Format::Zlib, window_bits).unwrap(),
+                            input,
+                            "{context}"
+                        );
+                    }
                 }
             }
         }
@@ -241,6 +247,10 @@ fn partial_flush_after_block_flush_matches_zlib_ng() {
 /// so a caller that loops until it finishes stops.
 #[test]
 #[cfg_attr(miri, ignore = "calls zlib-ng, which is C")]
+#[cfg_attr(
+    all(target_arch = "aarch64", target_endian = "big"),
+    ignore = "zlib-ng is wrong on big-endian aarch64"
+)]
 fn lower_ranked_flush_after_a_flush_finishes() {
     let options = ng_hash(CompressorOptions::default());
     for (first, second) in [
@@ -273,6 +283,10 @@ fn lower_ranked_flush_after_a_flush_finishes() {
 /// with its tail: raw streams clear the hash table, zlib streams start with it empty.
 #[test]
 #[cfg_attr(miri, ignore = "calls zlib-ng, which is C")]
+#[cfg_attr(
+    all(target_arch = "aarch64", target_endian = "big"),
+    ignore = "zlib-ng is wrong on big-endian aarch64"
+)]
 fn dictionary_larger_than_the_window_matches_zlib_ng() {
     let dictionary = &LCET10[10_000..13_000];
     let input = &LCET10[12_000..14_000];
@@ -333,6 +347,10 @@ fn dictionary_larger_than_the_window_matches_zlib_ng() {
 /// counts them, as zlib-ng's `deflateBound` does.
 #[test]
 #[cfg_attr(miri, ignore = "calls zlib-ng, which is C")]
+#[cfg_attr(
+    all(target_arch = "aarch64", target_endian = "big"),
+    ignore = "zlib-ng is wrong on big-endian aarch64"
+)]
 fn bound_counts_the_dictionary_id() {
     let options = ng_hash(CompressorOptions::default());
     let mut compressor = Compressor::new(options).unwrap();
@@ -360,6 +378,10 @@ fn bound_counts_the_dictionary_id() {
 /// `Z_BUF_ERROR`.
 #[test]
 #[cfg_attr(miri, ignore = "calls zlib-ng, which is C")]
+#[cfg_attr(
+    all(target_arch = "aarch64", target_endian = "big"),
+    ignore = "zlib-ng is wrong on big-endian aarch64"
+)]
 fn calls_with_nothing_to_do_finish_without_writing() {
     let options = ng_hash(CompressorOptions::default());
     for flush in [

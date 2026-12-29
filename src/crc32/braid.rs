@@ -191,9 +191,8 @@ mod test {
         let v = [0, 0, 0, 0, 0, 16, 0, 1];
         let start = 1534327806;
 
-        let mut h = crc32fast::Hasher::new_with_initial(start);
-        h.update(&v[..]);
-        assert_eq!(crc32_words(&v[..], start), h.finalize());
+        let expected = crate::crc32::reference(start, &v[..]);
+        assert_eq!(crc32_words(&v[..], start), expected);
     }
 
     #[test]
@@ -205,44 +204,38 @@ mod test {
 
         // test alignment
         for i in 0..8 {
-            let mut h = crc32fast::Hasher::new_with_initial(start);
-            h.update(&v[i..]);
-            assert_eq!(crc32_braid::<5>(start, &v[i..]), h.finalize());
+            let expected = crate::crc32::reference(start, &v[i..]);
+            assert_eq!(crc32_braid::<5>(start, &v[i..]), expected);
         }
     }
 
     quickcheck::quickcheck! {
-        fn naive_is_crc32fast(v: Vec<u8>, start: u32) -> bool {
-            let mut h = crc32fast::Hasher::new_with_initial(start);
-            h.update(&v[..]);
-            crc32_naive(&v[..], start) == h.finalize()
+        fn naive_is_the_reference(v: Vec<u8>, start: u32) -> bool {
+            let expected = crate::crc32::reference(start, &v[..]);
+            crc32_naive(&v[..], start) == expected
         }
 
-        fn words_is_crc32fast(v: Vec<u8>, start: u32) -> bool {
-            let mut h = crc32fast::Hasher::new_with_initial(start);
-            h.update(&v[..]);
-            crc32_words(&v[..], start) == h.finalize()
-        }
-
-        #[cfg_attr(miri, ignore)]
-        fn braid_4_is_crc32fast(v: Vec<u8>, start: u32) -> bool {
-            let mut h = crc32fast::Hasher::new_with_initial(start);
-            h.update(&v[..]);
-            crc32_braid::<4>(start, &v[..]) == h.finalize()
+        fn words_is_the_reference(v: Vec<u8>, start: u32) -> bool {
+            let expected = crate::crc32::reference(start, &v[..]);
+            crc32_words(&v[..], start) == expected
         }
 
         #[cfg_attr(miri, ignore)]
-        fn braid_5_is_crc32fast(v: Vec<u8>, start: u32) -> bool {
-            let mut h = crc32fast::Hasher::new_with_initial(start);
-            h.update(&v[..]);
-            crc32_braid::<5>(start, &v[..]) == h.finalize()
+        fn braid_4_is_the_reference(v: Vec<u8>, start: u32) -> bool {
+            let expected = crate::crc32::reference(start, &v[..]);
+            crc32_braid::<4>(start, &v[..]) == expected
         }
 
         #[cfg_attr(miri, ignore)]
-        fn braid_6_is_crc32fast(v: Vec<u8>, start: u32) -> bool {
-            let mut h = crc32fast::Hasher::new_with_initial(start);
-            h.update(&v[..]);
-            crc32_braid::<6>(start, &v[..]) == h.finalize()
+        fn braid_5_is_the_reference(v: Vec<u8>, start: u32) -> bool {
+            let expected = crate::crc32::reference(start, &v[..]);
+            crc32_braid::<5>(start, &v[..]) == expected
+        }
+
+        #[cfg_attr(miri, ignore)]
+        fn braid_6_is_the_reference(v: Vec<u8>, start: u32) -> bool {
+            let expected = crate::crc32::reference(start, &v[..]);
+            crc32_braid::<6>(start, &v[..]) == expected
         }
     }
 }

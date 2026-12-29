@@ -377,6 +377,10 @@ fn distance_codes_that_empty_the_bit_buffer() {
 /// right one.
 #[test]
 #[cfg_attr(miri, ignore = "calls zlib-ng, which is C")]
+#[cfg_attr(
+    all(target_arch = "aarch64", target_endian = "big"),
+    ignore = "zlib-ng is wrong on big-endian aarch64"
+)]
 fn dictionaries_given_out_of_turn_are_refused() {
     let dictionary = b"a dictionary of words in the input";
     let input = b"the input has words of a dictionary in it, words of the input";

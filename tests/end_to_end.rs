@@ -45,6 +45,10 @@ fn end_to_end_test(data: &[u8], options: CompressorOptions) -> bool {
 /// Upstream ran the zlib and gzip formats; this runs raw too.
 #[test]
 #[cfg_attr(miri, ignore = "calls zlib-ng")]
+#[cfg_attr(
+    all(target_arch = "aarch64", target_endian = "big"),
+    ignore = "zlib-ng is wrong on big-endian aarch64"
+)]
 fn end_to_end() {
     quickcheck::quickcheck(
         (|data: Vec<u8>, options: AnyOptions| end_to_end_test(&data, options.0)) as fn(_, _) -> _,
@@ -71,6 +75,10 @@ fn mixed_input() -> Vec<u8> {
 /// strategy turns with the other options, so that each is used.
 #[test]
 #[cfg_attr(miri, ignore = "calls zlib-ng")]
+#[cfg_attr(
+    all(target_arch = "aarch64", target_endian = "big"),
+    ignore = "zlib-ng is wrong on big-endian aarch64"
+)]
 fn cross_compatibility() {
     let input = mixed_input();
     let mut count = 0;
@@ -113,6 +121,10 @@ fn cross_compatibility() {
 /// A zlib stream with window bits 8, which both compressors write as 9.
 #[test]
 #[cfg_attr(miri, ignore = "calls zlib-ng")]
+#[cfg_attr(
+    all(target_arch = "aarch64", target_endian = "big"),
+    ignore = "zlib-ng is wrong on big-endian aarch64"
+)]
 fn cross_compatibility_window_bits_8() {
     let input = mixed_input();
     for level in 0..=9 {

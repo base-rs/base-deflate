@@ -19,8 +19,8 @@ use base_deflate::{
     OptionsError, Progress,
 };
 use support::{
-    Code, Failure, NgCompressor, NgGzipHeader, compress, compress_with, compressed_text,
-    decompress, decompress_with, input_text, same_decompression,
+    Code, Failure, NgCompressor, NgGzipHeader, ZLIB_NG_RUNS, compress, compress_with,
+    compressed_text, decompress, decompress_with, input_text, same_decompression,
 };
 
 const ISSUE_109: &[u8] = include_bytes!("data/issue-109.gz");
@@ -749,8 +749,8 @@ fn gzip_with_header_fields(input: &[u8], extra: &[u8], name: &[u8], comment: &[u
 /// Upstream's `gzip_chunked_*` and `gzip_header_fields_insufficient_space`, without reading the
 /// header fields: a gzip stream with long header fields, given `chunk_size` bytes at a time.
 fn gzip_chunked(chunk_size: usize) {
-    // zlib-ng writes the stream, and Miri can't call C.
-    if cfg!(miri) {
+    // zlib-ng writes the stream.
+    if !ZLIB_NG_RUNS {
         return;
     }
     let input = b"Hello World\n";
