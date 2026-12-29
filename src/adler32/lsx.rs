@@ -65,7 +65,7 @@ unsafe fn adler32_lsx_internal(mut adler: u32, buf: &[u8]) -> u32 {
 
     const _: () = assert!(core::mem::align_of::<m128i>() == 16);
     // SAFETY: every bit pattern of an `m128i` is valid, so its bytes can be read as one.
-    let (before, middle, after) = unsafe { buf.align_to::<m128i>() };
+    let (before, middle, after) = unsafe { crate::split_aligned::split_aligned::<m128i>(buf) };
 
     pair = handle_tail(pair, before);
 

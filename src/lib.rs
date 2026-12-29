@@ -29,6 +29,14 @@ mod cpu_features;
 mod crc32;
 mod deflate;
 mod inflate;
+// Only the kernels that need an exact split use it, and its tests run everywhere.
+#[cfg(any(
+    test,
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    all(target_arch = "loongarch64", feature = "lsx")
+))]
+mod split_aligned;
 mod weak_slice;
 
 mod compress_error;
