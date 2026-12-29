@@ -226,22 +226,43 @@ jobs:
         env:
           BASE_DEFLATE_SAMPLE_SPLITS: ${{ matrix.emulated && '1' || '' }}
 
-  # The engine's unsafe code, checked under both aliasing models as two parallel jobs, on a pinned
+  # The engine's unsafe code, checked under both aliasing models in parallel jobs, on a pinned
   # nightly so that a Miri change can't fail unrelated pull requests: the unit tests, again with
   # every x86-64 SIMD feature enabled at compile time, and the integration tests Miri can run in
-  # reasonable time. Those that compare with zlib-ng, which is C, are ignored under Miri.
+  # reasonable time. Those that compare with zlib-ng, which is C, are ignored under Miri. Tree
+  # Borrows takes about twice as long as Stacked Borrows, and on a slow runner more than a job's
+  # steps can take, so its work is split three ways: the unit tests, the compression tests, and
+  # every other integration test, listed from `tests/` so that a new file isn't left out.
   miri:
-    name: miri (${{ matrix.model.name }})
+    name: miri (${{ matrix.name }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        model:
+        include:
           - name: Stacked Borrows
+            model: Stacked Borrows
             flags: ""
-          - name: Tree Borrows
+            unit: true
+            integration: all
+          - name: Tree Borrows, unit tests
+            model: Tree Borrows
             flags: -Zmiri-tree-borrows
+            unit: true
+            integration: none
+          - name: Tree Borrows, compression tests
+            model: Tree Borrows
+            flags: -Zmiri-tree-borrows
+            unit: false
+            integration: compression
+          - name: Tree Borrows, other integration tests
+            model: Tree Borrows
+            flags: -Zmiri-tree-borrows
+            unit: false
+            integration: others
+    env:
+      COMPRESSION_TESTS: deflate deflate_paths
     steps:
       - uses: actions/checkout@v7
         timeout-minutes: 5
@@ -250,23 +271,44 @@ jobs:
         with:
           toolchain: nightly-2026-12-01
           components: miri
-      - name: Check the unit tests under ${{ matrix.model.name }}
+      - name: Check the unit tests under ${{ matrix.model }}
+        if: matrix.unit
         timeout-minutes: 10
         env:
-          MIRIFLAGS: ${{ matrix.model.flags }}
+          MIRIFLAGS: ${{ matrix.flags }}
         run: cargo miri test --locked --all-features --lib
-      - name: Check the unit tests with every x86-64 SIMD feature under ${{ matrix.model.name }}
+      - name: Check the unit tests with every x86-64 SIMD feature under ${{ matrix.model }}
+        if: matrix.unit
         timeout-minutes: 10
         env:
-          MIRIFLAGS: ${{ matrix.model.flags }}
+          MIRIFLAGS: ${{ matrix.flags }}
           RUSTFLAGS: -Ctarget-feature=+avx2,+bmi1,+bmi2,+pclmulqdq,+sse4.1,+avx512f,+avx512bw,+avx512vl,+avx512vnni,+vpclmulqdq
         run: cargo miri test --locked --all-features --lib
-      - name: Check the integration tests under ${{ matrix.model.name }}
+      - name: Check the integration tests (${{ matrix.integration }}) under ${{ matrix.model }}
+        if: matrix.integration != 'none'
         timeout-minutes: 25
         env:
-          MIRIFLAGS: ${{ matrix.model.flags }}
+          MIRIFLAGS: ${{ matrix.flags }}
+          PART: ${{ matrix.integration }}
         # Tests that are slow under Miri are ignored there (`design/tests.md`).
-        run: cargo miri test --locked --all-features --test '*'
+        run: |
+          set --
+          case "$PART" in
+            all) set -- --test '*' ;;
+            compression) for name in $COMPRESSION_TESTS; do set -- "$@" --test "$name"; done ;;
+            others)
+              for file in tests/*.rs; do
+                name=$(basename "$file" .rs)
+                case " $COMPRESSION_TESTS " in
+                  *" $name "*) ;;
+                  *) set -- "$@" --test "$name" ;;
+                esac
+              done
+              ;;
+            *) echo "unknown part: $PART" >&2; exit 1 ;;
+          esac
+          echo "cargo miri test --locked --all-features $*"
+          cargo miri test --locked --all-features "$@"
 
   # Each fuzz target for a short while, so that they keep building and a regression shows early;
   # longer runs are local, as `design/tests.md` describes.
