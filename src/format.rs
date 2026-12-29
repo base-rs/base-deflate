@@ -62,3 +62,24 @@ impl Format {
         }
     }
 }
+
+#[cfg(test)]
+mod test {
+    use super::Format;
+
+    /// Each condition of a zlib header on its own; `tests/http.rs` checks all 65,536 prefixes
+    /// against zlib-ng.
+    #[test]
+    fn a_zlib_header_needs_every_condition() {
+        // Default compression, and the fastest and the best.
+        assert_eq!(Format::detect_deflate_body([0x78, 0x9c]), Format::Zlib);
+        assert_eq!(Format::detect_deflate_body([0x78, 0x01]), Format::Zlib);
+        assert_eq!(Format::detect_deflate_body([0x78, 0xda]), Format::Zlib);
+        // Each with the check bits right: method 7, a 64 KiB window, and a dictionary.
+        assert_eq!(Format::detect_deflate_body([0x77, 0x09]), Format::Raw);
+        assert_eq!(Format::detect_deflate_body([0x88, 0x1c]), Format::Raw);
+        assert_eq!(Format::detect_deflate_body([0x78, 0xbb]), Format::Raw);
+        // The check bits wrong.
+        assert_eq!(Format::detect_deflate_body([0x78, 0x9d]), Format::Raw);
+    }
+}
