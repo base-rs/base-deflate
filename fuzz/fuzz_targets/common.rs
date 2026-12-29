@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! Options and chunking chosen by the fuzzer.
 
 use arbitrary::Arbitrary;
@@ -108,4 +109,140 @@ pub fn pieces(sizes: &[u16], size: usize) -> impl Iterator<Item = core::ops::Ran
         start = end;
         Some(range)
     })
+}
+
+/// The result of decompressing with zlib-ng in one call.
+pub struct NgResult {
+    pub code: i32,
+    pub output: Vec<u8>,
+    pub read_size: usize,
+    pub message: String,
+}
+
+/// Decompresses `input` with zlib-ng in one call, writing at most `output_size_limit` bytes.
+pub fn ng_decompress(input: &[u8], window_bits: i32, output_size_limit: usize) -> NgResult {
+    use core::mem::MaybeUninit;
+    use core::ptr::addr_of_mut;
+
+    let mut output = vec![0u8; output_size_limit];
+    // zlib reads null allocator functions as its defaults, but they are not valid Rust function
+    // pointers, so the stream is only ever reached through a raw pointer.
+    let mut stream = Box::new(MaybeUninit::<libz_sys::z_stream>::zeroed());
+    let stream = stream.as_mut_ptr();
+    // SAFETY: `stream` points to a zeroed stream, which is what `inflateInit2_` expects, and the
+    // version and size are libz-sys's own.
+    let code = unsafe {
+        libz_sys::inflateInit2_(
+            stream,
+            window_bits,
+            libz_sys::zlibVersion(),
+            core::mem::size_of::<libz_sys::z_stream>() as i32,
+        )
+    };
+    assert_eq!(code, libz_sys::Z_OK);
+    // SAFETY: `stream` is valid for writes, and its fields are written through the pointer
+    // without making a reference to the stream.
+    unsafe {
+        addr_of_mut!((*stream).next_in).write(input.as_ptr().cast_mut());
+        addr_of_mut!((*stream).avail_in).write(input.len() as u32);
+        addr_of_mut!((*stream).next_out).write(output.as_mut_ptr());
+        addr_of_mut!((*stream).avail_out).write(output.len() as u32);
+    }
+    // SAFETY: the stream was initialized above, and its pointers cover `input` and `output`.
+    let code = unsafe { libz_sys::inflate(stream, libz_sys::Z_FINISH) };
+    // SAFETY: zlib has initialized these fields, which are plain data.
+    let (message, total_out, total_in) =
+        unsafe { ((*stream).msg, (*stream).total_out, (*stream).total_in) };
+    let message = if message.is_null() {
+        String::new()
+    } else {
+        // SAFETY: zlib-ng's messages are static, nul-terminated strings.
+        unsafe { core::ffi::CStr::from_ptr(message) }.to_string_lossy().into_owned()
+    };
+    output.truncate(total_out as usize);
+    // SAFETY: the stream was initialized above and is not used again.
+    unsafe { libz_sys::inflateEnd(stream) };
+    NgResult { code, output, read_size: total_in as usize, message }
+}
+
+/// Output sizes for successive calls: the given sizes, each at least 1, cycling, or 64 KiB each
+/// when none are given.
+pub fn output_sizes(sizes: &[u16]) -> impl Iterator<Item = usize> + '_ {
+    let mut index = 0;
+    core::iter::from_fn(move || {
+        let size = sizes.get(index % sizes.len().max(1)).map_or(1 << 16, |&size| usize::from(size).max(1));
+        index += 1;
+        Some(size)
+    })
+}
+
+/// A zlib-ng decompressor, driven call by call as base-deflate's is.
+pub struct NgInflater {
+    stream: Box<core::mem::MaybeUninit<libz_sys::z_stream>>,
+}
+
+/// What one call to zlib-ng's `inflate` did.
+#[derive(Debug)]
+pub struct NgProgress {
+    pub code: i32,
+    pub read_size: usize,
+    pub written_size: usize,
+    pub message: String,
+}
+
+impl NgInflater {
+    pub fn new(window_bits: i32) -> Self {
+        // zlib reads null allocator functions as its defaults, but they are not valid Rust
+        // function pointers, so the stream is only ever reached through a raw pointer.
+        let mut stream = Box::new(core::mem::MaybeUninit::<libz_sys::z_stream>::zeroed());
+        // SAFETY: the stream is zeroed, which is what `inflateInit2_` expects, and the version
+        // and size are libz-sys's own.
+        let code = unsafe {
+            libz_sys::inflateInit2_(
+                stream.as_mut_ptr(),
+                window_bits,
+                libz_sys::zlibVersion(),
+                core::mem::size_of::<libz_sys::z_stream>() as i32,
+            )
+        };
+        assert_eq!(code, libz_sys::Z_OK);
+        Self { stream }
+    }
+
+    pub fn inflate(&mut self, input: &[u8], output: &mut [u8]) -> NgProgress {
+        use core::ptr::addr_of_mut;
+        let stream = self.stream.as_mut_ptr();
+        // SAFETY: the stream was initialized by `new`; its fields are written through the
+        // pointer, and its buffers cover `input` and `output` for this call only.
+        unsafe {
+            addr_of_mut!((*stream).next_in).write(input.as_ptr().cast_mut());
+            addr_of_mut!((*stream).avail_in).write(input.len() as u32);
+            addr_of_mut!((*stream).next_out).write(output.as_mut_ptr());
+            addr_of_mut!((*stream).avail_out).write(output.len() as u32);
+        }
+        // SAFETY: as above.
+        let code = unsafe { libz_sys::inflate(stream, libz_sys::Z_NO_FLUSH) };
+        // SAFETY: zlib has initialized these fields, which are plain data.
+        let (message, avail_in, avail_out) =
+            unsafe { ((*stream).msg, (*stream).avail_in, (*stream).avail_out) };
+        let message = if message.is_null() {
+            String::new()
+        } else {
+            // SAFETY: zlib-ng's messages are static, nul-terminated strings.
+            unsafe { core::ffi::CStr::from_ptr(message) }.to_string_lossy().into_owned()
+        };
+        NgProgress {
+            code,
+            read_size: input.len() - avail_in as usize,
+            written_size: output.len() - avail_out as usize,
+            message,
+        }
+    }
+}
+
+impl Drop for NgInflater {
+    fn drop(&mut self) {
+        // SAFETY: the stream was initialized by `new` and is not used again.
+        unsafe { libz_sys::inflateEnd(self.stream.as_mut_ptr()) };
+    }
 }

@@ -1102,7 +1102,7 @@ impl State<'_> {
                         break 'blk Mode::Type;
                     }
                     Mode::Check => {
-                        if !cfg!(fuzzing) && self.wrap != 0 {
+                        if self.wrap != 0 {
                             need_bits!(self, 32);
 
                             self.total = self.total.wrapping_add(self.writer.len());
@@ -1124,7 +1124,9 @@ impl State<'_> {
 
                             self.out_available = self.writer.capacity() - self.writer.len();
 
-                            if self.wrap & 4 != 0 && given_checksum != self.checksum {
+                            // Fuzzing skips the comparison, so that the fuzzer needn't compute
+                            // checksums to reach the code after them.
+                            if !cfg!(fuzzing) && self.wrap & 4 != 0 && given_checksum != self.checksum {
                                 mode = Mode::Bad;
                                 break 'label self.bad("incorrect data check\0");
                             }
