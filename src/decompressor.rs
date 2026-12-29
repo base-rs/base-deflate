@@ -306,6 +306,7 @@ mod test {
         decompressor.set_written_size(wrap_size - 1);
         let mut reported_size = 1;
         let error = loop {
+            assert!(reported_size < 3, "the size limit didn't stop the stream");
             let room = &mut output[reported_size..reported_size + 1];
             match decompressor.decompress(input, room) {
                 Ok(progress) => {

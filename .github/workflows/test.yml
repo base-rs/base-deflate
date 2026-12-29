@@ -57,8 +57,8 @@ jobs:
       # doctests, which rustdoc builds in a temporary directory, run natively, since SDE stops them.
       # Cargo gives its runner both, and bake's own launcher, which runs natively too, so the runner
       # tells them apart by where the binary is, and stops the job on any other binary rather than
-      # guess. Bake runs the doctests without
-      # coverage, so they count for nothing in the gate either way.
+      # guess. Bake runs the doctests without coverage, so they count for nothing in the gate either
+      # way.
       #
       # With one malloc arena: glibc maps a new arena for each thread that allocates, and SDE's Pin
       # sometimes holds the address glibc asks for, and stops the test process with "Non-fixed
@@ -307,7 +307,7 @@ jobs:
               ;;
             *) echo "unknown part: $PART" >&2; exit 1 ;;
           esac
-          echo "cargo miri test --locked --all-features $*"
+          printf 'cargo miri test --locked --all-features'; printf ' %q' "$@"; echo
           cargo miri test --locked --all-features "$@"
 
   # Each fuzz target for a short while, so that they keep building and a regression shows early;
