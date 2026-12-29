@@ -10,6 +10,9 @@ The integration tests are zlib-rs's `test-libz-rs-sys` suite, ported from zlib's
 | `tests/zlib_ng_cve.rs` | 3 | zlib-ng's regression inputs. |
 | `tests/deflate_paths.rs` | 9 | Added for coverage: compression paths the port leaves out, compared with zlib-ng. |
 | `tests/inflate_paths.rs` | 6 | Added for coverage: decompression paths the port leaves out, on hand-built streams, compared with zlib-ng. |
+| `tests/messages.rs` | 20 | Added: the message layer, for WebSocket's and RFC 8879's framings, at every fragment and output split, with size limits, compared with zlib-ng. |
+| `tests/http.rs` | 3 | Added: `Content-Encoding: deflate`, `Format::detect_deflate_body` against zlib decompressors. |
+| `tests/interface.rs` | 7 | Added: the interface's own behaviour, errors, `Debug`, options and the calls' edge cases. |
 | `tests/support/mod.rs` | | zlib-ng behind a safe interface shaped like base-deflate's, and the shared helpers. |
 | `tests/smoke.rs` | 4 | Kept: single calls into `bound` with each hash table size, one-byte sync-flush output, and gzip members followed by garbage, which the port doesn't cover. |
 
@@ -33,7 +36,7 @@ Of upstream's 244 tests, 158 are ported and 86 are left out:
 - **Window bits 8.** base-deflate runs 8 as 9 in both directions, as its options say. zlib-ng's compressor does the same with a zlib header, but its decompressor keeps 8 and then rejects the 9-bit window its own compressor wrote ("invalid window size"). `NgDecompressor::new` gives zlib-ng 9 for 8, so that both are configured alike. infcover's raw cases with a 256-byte window (`-8`) therefore run with 512 bytes in both.
 - **`bound`** is compared with zlib-ng's `deflateBound` plus 5, as `design/interface.md` describes it.
 - **End of the stream.** zlib-ng ignores input after the end; base-deflate reads it as the next gzip member, or else returns `InvalidData`. The comparison loops stop at the end, and `done_state_returns_stream_end` checks base-deflate's own behaviour.
-- **Miri** can't call C. As upstream's macro did, `same_compression` and `same_decompression` run only base-deflate under Miri; tests that call zlib-ng directly are ignored under Miri, as are the slow ones. The tests have not been run under Miri.
+- **Where zlib-ng doesn't run.** Miri can't call C, and on big-endian aarch64 zlib-ng is wrong ([below](#big-endian-aarch64)). There, as upstream's macro did under Miri, `same_compression` and `same_decompression` run only base-deflate (`support::ZLIB_NG_RUNS`), and the tests that call zlib-ng directly are ignored.
 
 ## Differences found
 
@@ -171,6 +174,46 @@ Each upstream test not ported, and why.
 |---|---|
 | `raw_window_bits_0` | Window bits 0; `invalid_window_bits` checks that it is refused. |
 | `gzip_window_bits_0` | Window bits 0 and 32; the same. |
+
+## Big-endian aarch64
+
+**A bug found.** `compare256_quick_slice`, which level 1 uses on aarch64, found the first differing byte of 16 with `u128::from_ne_bytes` and `trailing_zeros`, which is right only on little-endian. On big-endian aarch64 a difference in byte 0 counted as 15 equal bytes, so level 1 wrote streams that decompress to other data. It came from upstream's `4e727e6` (25 October 2026), after upstream had stopped running Miri for `aarch64_be` (`9e53713`, 29 May), and is still in zlib-rs's `main`. It reads the bytes as little-endian now, and `quick_slice_finds_the_first_difference` checks the first 16 bytes quickly enough for Miri, where the exhaustive `every_level_matches_generic` is too slow.
+
+**Wrong references.** The `architectures` CI job runs the whole suite for `aarch64_be-unknown-linux-gnu` under qemu. There two of the references are wrong, not base-deflate:
+
+- crc32fast 1.5.6 (`src/specialized/aarch64.rs`) and zlib-ng 2.3.3 (`arch/arm/crc32_armv8.c`) pass 8-byte words to the CRC instruction `__crc32d` in native byte order, so their CRC-32 of 8 or more bytes is wrong. base-deflate's own CRC-32 and Adler-32, software and hardware paths alike, agree with Python's `zlib` there, and qemu's CRC instruction is right.
+- zlib-ng also differs from base-deflate on raw streams, which have no checksum.
+
+So on that target the CRC-32 unit tests check against the bit-at-a-time definition (`crc32::reference`), the comparisons run only base-deflate, and the tests that call zlib-ng directly are ignored. To check base-deflate itself there, its output for 4,050 combinations of format, level, strategy, window, memory level, hash table and flush, each read back, and its decompression of every test file, were compared between x86-64 and `aarch64_be` under qemu: they are byte for byte the same, and on x86-64 they match zlib-ng. Without the fix, level 1 failed to read back.
+
+## Fuzzing
+
+`fuzz/` has three cargo-fuzz targets, each checked against zlib-ng:
+
+- `round_trip` compresses arbitrary data in arbitrary pieces, with arbitrary flushes and output sizes, then decompresses it in arbitrary pieces with base-deflate and zlib-ng.
+- `decompress` decompresses arbitrary input in arbitrary pieces, and compares every call with zlib-ng's.
+- `messages` compresses arbitrary messages in arbitrary pieces with every message ending, with and without context takeover, decompresses them from arbitrary fragments into arbitrary output sizes under an arbitrary size limit, and checks that zlib-ng reads the same messages. It also decompresses arbitrary bytes as a message, which must fail cleanly or stay within the limit.
+
+cargo-fuzz sets `cfg(fuzzing)`, under which the decompressor doesn't check checksums, so arbitrary input reaches the rest of the stream; upstream's `__internal-fuzz-disable-checksum` feature did the same. CI runs each target for 30 seconds, so that they keep building and an easy regression shows. Longer runs are local, with the pinned nightly:
+
+```sh
+cargo +nightly-2026-12-01 fuzz run round_trip -- -max_total_time=3600
+```
+
+## Continuous integration
+
+`.github/workflows/test.yml` runs:
+
+| Job | What |
+|---|---|
+| `test` | Formatting, clippy, the interface documentation and its examples, then every test under Intel's Software Development Emulator with `-future`, a CPU model with every x86-64 feature, with the coverage gate of 100% of source regions. |
+| `platforms` | clippy and the tests on macOS and Windows. |
+| `architectures` | clippy and the tests for aarch64 natively, and for i686, s390x, powerpc64le, powerpc64, loongarch64 and big-endian aarch64 under qemu, and for wasm32-wasip1 with SIMD under wasmtime. |
+| `miri` | The unit tests, again with every x86-64 SIMD feature enabled at compile time, and the integration tests below, under Stacked Borrows and Tree Borrows. |
+| `fuzz` | Each fuzz target for 30 seconds. |
+| `minimum-rust`, `license`, `releases` | The declared Rust version builds; the licence files and headers; the release notes aren't edited by hand. |
+
+**Why the emulator.** The SIMD paths are chosen at run time from the CPU, so without it the coverage of the x86-64 paths would depend on the runner's CPU, and GitHub's runners don't all have AVX-512 or VPCLMULQDQ (see [SIMD](simd.md)). Using the emulator means accepting Intel's licence, and the user decided to try it: "Sure at least lets try it" (29 December 2026). It is a trial: if it is too slow for every pull request, the coverage job moves to the merge queue, and if it proves impractical otherwise, through flaky downloads or a problem in its licence, the decision goes back to the coordinator.
 
 ## Test data
 
