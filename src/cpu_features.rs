@@ -173,7 +173,7 @@ fn detected() -> u32 {
     let bits = 0;
 
     #[cfg(all(test, feature = "std"))]
-    let bits = bits & test::MASK.with(core::cell::Cell::get);
+    let bits = bits & test::mask();
 
     bits
 }
@@ -249,30 +249,65 @@ pub fn is_enabled_simd128() -> bool {
 
 #[cfg(all(test, feature = "std"))]
 pub mod test {
-    use core::cell::Cell;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::thread::ThreadId;
 
-    std::thread_local! {
-        /// The run-time levels this thread may use.
-        pub(super) static MASK: Cell<u32> = const { Cell::new(u32::MAX) };
+    // A thread-local would be simpler, but `thread_local!` expands to code whose source is the
+    // standard library's, which the coverage gate can't read on every toolchain.
+
+    /// Whether some thread is narrowed, so that the others pay only this load.
+    static ACTIVE: AtomicBool = AtomicBool::new(false);
+    /// The narrowed thread and the run-time levels it may use.
+    static NARROWED: Mutex<Option<(ThreadId, u32)>> = Mutex::new(None);
+    /// Lets one test at a time narrow its thread.
+    static LEVELS: Mutex<()> = Mutex::new(());
+
+    /// The run-time levels the current thread may use.
+    pub(super) fn mask() -> u32 {
+        if !ACTIVE.load(Ordering::Relaxed) {
+            return u32::MAX;
+        }
+        match *NARROWED.lock().unwrap() {
+            Some((thread, mask)) if thread == std::thread::current().id() => mask,
+            _ => u32::MAX,
+        }
+    }
+
+    /// Ends a narrowing, even when the test panics.
+    struct Narrowing;
+
+    impl Narrowing {
+        fn new(mask: u32) -> Self {
+            *NARROWED.lock().unwrap() = Some((std::thread::current().id(), mask));
+            ACTIVE.store(true, Ordering::Relaxed);
+            Self
+        }
+    }
+
+    impl Drop for Narrowing {
+        fn drop(&mut self) {
+            ACTIVE.store(false, Ordering::Relaxed);
+            *NARROWED.lock().unwrap() = None;
+        }
     }
 
     /// Runs `f` once for each run-time level the CPU has, with that level and those above it
-    /// hidden, and once with all of them, so that each dispatch reaches every implementation
-    /// the CPU can run, its generic one included. Levels enabled at compile time stay enabled.
+    /// hidden on this thread, and once with all of them, so that each dispatch reaches every
+    /// implementation the CPU can run, its generic one included. Levels enabled at compile time
+    /// stay enabled.
     pub fn for_each_level(mut f: impl FnMut()) {
+        let _levels = LEVELS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         super::detect();
         let detected = super::detected() & !super::bit::DETECTED;
-        let levels = (0..31)
-            .map(|index| 1 << index)
-            .filter(|bit| detected & bit != 0);
-        for level in levels.chain([u32::MAX]) {
-            // Every level below this one, so that each run differs by one.
-            let mask = super::bit::DETECTED | detected & (level - 1);
-            let mask = if level == u32::MAX { u32::MAX } else { mask };
-            let previous = MASK.with(|cell| cell.replace(mask));
+        for index in (0..31).filter(|index| detected & 1 << index != 0) {
+            // Every level below this one, so that each run adds one.
+            let _narrowing = Narrowing::new(super::bit::DETECTED | detected & ((1 << index) - 1));
             f();
-            MASK.with(|cell| cell.set(previous));
         }
+        f();
     }
 
     /// Every level compresses to the same bytes and decompresses them, in each format, with a
@@ -351,17 +386,26 @@ pub mod test {
     }
 
     #[test]
-    fn levels_hide_features() {
-        let mut runs = 0;
-        let mut generic = false;
+    fn levels_hide_features_on_one_thread() {
+        let all = super::detected();
+        let mut masks = Vec::new();
         for_each_level(|| {
-            runs += 1;
-            generic |= !super::is_enabled_avx2_and_bmi2()
-                && !super::is_enabled_pclmulqdq()
-                && !super::is_enabled_neon();
+            masks.push(super::detected());
+            // Other threads see every level.
+            assert_eq!(std::thread::spawn(super::detected).join().unwrap(), all);
         });
-        assert!(runs >= 1);
-        // The first run hides every run-time level.
-        assert!(generic || super::COMPILED != 0);
+        // One run per level, the first with none of them, each adding one, and the last with all.
+        assert_eq!(
+            masks.len() as u32,
+            (all & !super::bit::DETECTED).count_ones() + 1
+        );
+        assert_eq!(masks[0], super::bit::DETECTED);
+        assert!(
+            masks
+                .windows(2)
+                .all(|pair| pair[1].count_ones() == pair[0].count_ones() + 1)
+        );
+        assert_eq!(masks.last(), Some(&all));
+        assert_eq!(super::detected(), all);
     }
 }
