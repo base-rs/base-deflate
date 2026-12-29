@@ -192,7 +192,7 @@ The tests marked `slow` or `too slow` are mostly the exhaustive ones, which run 
 **Wrong references.** The `architectures` CI job runs the whole suite for `aarch64_be-unknown-linux-gnu` under qemu. There two of the references are wrong, not base-deflate:
 
 - crc32fast 1.5.6 (`src/specialized/aarch64.rs`) and zlib-ng 2.3.3 (`arch/arm/crc32_armv8.c`) pass 8-byte words to the CRC instruction `__crc32d` in native byte order, so their CRC-32 of 8 or more bytes is wrong. base-deflate's own CRC-32 and Adler-32, software and hardware paths alike, agree with Python's `zlib` there, and qemu's CRC instruction is right.
-- zlib-ng also differs from base-deflate on raw streams, which have no checksum.
+- zlib-ng's decompression is wrong there too, on raw streams, which have no checksum: with the comparisons turned on, 42 tests fail, and among them zlib-ng decompresses `op-len-edge-case.zraw` to other bytes from byte 83 on, where base-deflate's output is the same as on x86-64, which zlib-ng agrees with.
 
 So on that target the CRC-32 unit tests check against the bit-at-a-time definition (`crc32::reference`), the comparisons run only base-deflate, and the tests that call zlib-ng directly are ignored. To check base-deflate itself there, its output for 4,050 combinations of format, level, strategy, window, memory level, hash table and flush, each read back, and its decompression of every test file, were compared between x86-64 and `aarch64_be` under qemu: they are byte for byte the same, and on x86-64 they match zlib-ng. Without the fix, level 1 failed to read back.
 

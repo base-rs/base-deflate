@@ -181,3 +181,24 @@ impl MessageCompressor {
         Ok(unsafe { &mut *(&mut output[..written_size] as *mut [MaybeUninit<u8>] as *mut [u8]) })
     }
 }
+
+#[cfg(test)]
+mod test {
+    use crate::{CompressorOptions, Format, MessageCompressor, MessageEnd, Messages, Tail};
+
+    /// `tests/messages.rs` checks this too, from outside the crate, where coverage doesn't count
+    /// the inlined accessor.
+    #[test]
+    fn messages_are_those_it_was_made_with() {
+        let messages = Messages {
+            end: MessageEnd::SyncFlush(Tail::Omit),
+            context_takeover: true,
+        };
+        let options = CompressorOptions {
+            format: Format::Raw,
+            ..CompressorOptions::default()
+        };
+        let compressor = MessageCompressor::new(options, messages).unwrap();
+        assert_eq!(compressor.messages(), &messages);
+    }
+}

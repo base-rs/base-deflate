@@ -198,23 +198,22 @@ impl MessageDecompressor {
                 // the tail isn't needed.
                 if position.tail_offset == 0 && self.decompressor.is_done() {
                     position.tail_offset = SYNC_FLUSH_TAIL.len();
-                } else if position.tail_offset == 0 {
+                }
+                let tail = &SYNC_FLUSH_TAIL[position.tail_offset..];
+                if !tail.is_empty() {
                     let progress = self
                         .decompressor
-                        .decompress_uninit(&SYNC_FLUSH_TAIL, &mut output[*written_size..])?;
+                        .decompress_uninit(tail, &mut output[*written_size..])?;
                     *written_size += progress.written_size;
                     position.tail_offset = if progress.read_size == 0 && self.decompressor.is_done()
                     {
                         SYNC_FLUSH_TAIL.len()
                     } else {
-                        progress.read_size
+                        position.tail_offset + progress.read_size
                     };
-                }
-                let tail = &SYNC_FLUSH_TAIL[position.tail_offset..];
-                let read_size = self.feed(tail, output, written_size)?;
-                position.tail_offset += read_size;
-                if read_size < tail.len() {
-                    return Ok(false);
+                    if position.tail_offset < SYNC_FLUSH_TAIL.len() {
+                        return Ok(false);
+                    }
                 }
             }
             position.read = true;
@@ -270,5 +269,26 @@ impl MessageDecompressor {
                 return Ok(data_size - data.len());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use crate::{DecompressorOptions, Format, MessageDecompressor, MessageEnd, Messages, Tail};
+
+    /// `tests/messages.rs` checks this too, from outside the crate, where coverage doesn't count
+    /// the inlined accessor.
+    #[test]
+    fn messages_are_those_it_was_made_with() {
+        let messages = Messages {
+            end: MessageEnd::SyncFlush(Tail::Omit),
+            context_takeover: true,
+        };
+        let options = DecompressorOptions {
+            format: Format::Raw,
+            ..DecompressorOptions::default()
+        };
+        let decompressor = MessageDecompressor::new(options, messages).unwrap();
+        assert_eq!(decompressor.messages(), &messages);
     }
 }
