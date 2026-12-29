@@ -10,7 +10,6 @@
 
 // Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
 
-use core::fmt;
 use core::mem::MaybeUninit;
 use core::ops::Range;
 
@@ -384,16 +383,6 @@ unsafe fn load_chunk<const N: usize>(from: *const MaybeUninit<u8>) -> [MaybeUnin
 unsafe fn store_chunk<const N: usize>(out: *mut MaybeUninit<u8>, chunk: [MaybeUninit<u8>; N]) {
     // SAFETY: checked by the caller.
     unsafe { core::ptr::write_unaligned(out.cast(), chunk) }
-}
-
-impl fmt::Debug for Writer<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Writer")
-            .field("ptr", &self.buf.as_ptr())
-            .field("filled", &self.filled)
-            .field("capacity", &self.capacity())
-            .finish()
-    }
 }
 
 fn slice_to_uninit(slice: &[u8]) -> &[MaybeUninit<u8>] {

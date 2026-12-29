@@ -266,12 +266,10 @@ pub fn deflate_stored(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockS
 }
 
 fn read_buf_direct_copy(stream: &mut DeflateStream, size: usize) -> usize {
+    // `deflate_stored` copies only when there is some input, so `len` is never 0, the case zlib
+    // returns early for.
     let len = Ord::min(stream.avail_in as usize, size);
     let output = stream.next_out;
-
-    if len == 0 {
-        return 0;
-    }
 
     stream.avail_in -= len as u32;
 

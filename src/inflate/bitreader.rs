@@ -175,20 +175,3 @@ impl<'a> BitReader<'a> {
         assert!(self.bits_used <= 32);
     }
 }
-
-#[cfg(feature = "std")]
-impl std::io::Read for BitReader<'_> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        assert_eq!(self.bits_used, 0, "bit buffer not cleared before read");
-
-        let number_of_bytes = Ord::min(buf.len(), self.bytes_remaining());
-
-        // SAFETY: `buf` is a mutable (exclusive) reference, so it cannot overlap the memory that
-        // the reader contains
-        unsafe { core::ptr::copy_nonoverlapping(self.ptr, buf.as_mut_ptr(), number_of_bytes) }
-
-        // SAFETY: `number_of_bytes` is at most `bytes_remaining()`, so the result is at most `end`.
-        self.ptr = unsafe { self.ptr.add(number_of_bytes) };
-        Ok(number_of_bytes)
-    }
-}

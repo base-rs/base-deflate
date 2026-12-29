@@ -665,16 +665,13 @@ impl<'a> BitWriter<'a> {
     }
 
     fn send_bits_overflow(&mut self, val: u64, total_bits: u8) {
-        if self.bits_valid == Self::BIT_BUF_SIZE {
-            self.pending.extend(&self.bit_buffer.to_le_bytes());
-            self.bit_buffer = val;
-            self.bits_valid = total_bits - Self::BIT_BUF_SIZE;
-        } else {
-            self.bit_buffer |= val << self.bits_valid;
-            self.pending.extend(&self.bit_buffer.to_le_bytes());
-            self.bit_buffer = val >> (Self::BIT_BUF_SIZE - self.bits_valid);
-            self.bits_valid = total_bits - Self::BIT_BUF_SIZE;
-        }
+        // The buffer is never full between calls: `send_bits` leaves fewer than 64 bits in it, and
+        // the other writers only remove bits, so zlib's case for a full buffer can't happen.
+        debug_assert!(self.bits_valid < Self::BIT_BUF_SIZE);
+        self.bit_buffer |= val << self.bits_valid;
+        self.pending.extend(&self.bit_buffer.to_le_bytes());
+        self.bit_buffer = val >> (Self::BIT_BUF_SIZE - self.bits_valid);
+        self.bits_valid = total_bits - Self::BIT_BUF_SIZE;
     }
 
     fn send_code(&mut self, code: usize, tree: &[Value]) {
@@ -1035,11 +1032,13 @@ impl<'a> State<'a> {
         self.lit_bufsize * 4
     }
 
+    /// Only the rolling hash is updated a byte at a time: `longest_match_slow` and `fill_window`
+    /// call this when `max_chain_length` is above 1024, which is when the rolling hash is chosen.
     #[inline(always)]
     pub(crate) fn update_hash<const B: u32>(&self, h: u32, val: u32) -> u32 {
         let bits = crate::deflate::hash_calc::bits::<B>(self);
         match self.hash_calc_variant {
-            HashCalcVariant::Standard => StandardHashCalc::update_hash(bits, h, val),
+            HashCalcVariant::Standard => unreachable!("the standard hash is not rolled"),
             HashCalcVariant::Roll => RollHashCalc::update_hash(bits, h, val),
         }
     }
@@ -1252,11 +1251,9 @@ pub(crate) enum BlockState {
 pub(crate) const MAX_STORED: usize = 65535; // so u16::max
 
 pub(crate) fn read_buf_window(stream: &mut DeflateStream, offset: usize, size: usize) -> usize {
+    // Its callers read only when there is input and room, so `len` is never 0, the case zlib
+    // returns early for.
     let len = Ord::min(stream.avail_in as usize, size);
-
-    if len == 0 {
-        return 0;
-    }
 
     stream.avail_in -= len as u32;
 
@@ -1358,7 +1355,11 @@ pub(crate) fn fill_window<const B: u32>(stream: &mut DeflateStream) {
 
     let wsize = stream.state.w_size;
 
-    loop {
+    // zlib loops until the lookahead is enough or the input runs out, but with a window of
+    // `2 * w_size` one pass always does: a read that fills the window leaves `window_size -
+    // strstart` bytes of lookahead, which is at least `MIN_LOOKAHEAD`, since `strstart` is below
+    // `wsize + max_dist()` once the window has slid.
+    'fill: {
         let state = &mut *stream.state;
         let mut more = state.window_size - state.lookahead - state.strstart;
 
@@ -1386,7 +1387,7 @@ pub(crate) fn fill_window<const B: u32>(stream: &mut DeflateStream) {
         }
 
         if stream.avail_in == 0 {
-            break;
+            break 'fill;
         }
 
         // If there was no sliding:
@@ -1429,9 +1430,7 @@ pub(crate) fn fill_window<const B: u32>(stream: &mut DeflateStream) {
         // If the whole input has less than STD_MIN_MATCH bytes, ins_h is garbage,
         // but this is not important since only literal bytes will be emitted.
 
-        if !(stream.state.lookahead < MIN_LOOKAHEAD && stream.avail_in != 0) {
-            break;
-        }
+        debug_assert!(stream.state.lookahead >= MIN_LOOKAHEAD || stream.avail_in == 0);
     }
 
     assert!(
@@ -1550,9 +1549,11 @@ fn build_tree<const N: usize>(state: &mut State, desc: &mut TreeDesc<N>) {
         *tree[node].freq_mut() = 1;
         heap.depth[node] = 0;
         state.opt_len -= 1;
-        if !stree.is_empty() {
-            state.static_len -= stree[node].len() as usize;
-        }
+        // Only the literal/length and distance trees, which have static trees, can have fewer
+        // than two codes: the bit length tree codes their lengths, which include a nonzero
+        // length and either a zero or, with every symbol used, lengths that differ.
+        debug_assert!(!stree.is_empty());
+        state.static_len -= stree[node].len() as usize;
         /* node is 0 or 1 so it does not have extra bits */
     }
 
@@ -1681,7 +1682,7 @@ fn gen_bitlen<const N: usize>(
 }
 
 /// Checks that symbol is a printing character (excluding space)
-#[allow(unused)]
+#[cfg(zlib_debug)]
 fn isgraph(c: u8) -> bool {
     (c > 0x20) && (c <= 0x7E)
 }
@@ -1722,6 +1723,7 @@ fn gen_codes(tree: &mut [Value], max_code: usize, bl_count: &[u16]) {
         *tree[n].code_mut() = next_code[len as usize].reverse_bits() >> (16 - len);
         next_code[len as usize] += 1;
 
+        #[cfg(zlib_debug)]
         if tree != self::trees_tbl::STATIC_LTREE.as_slice() {
             trace!(
                 "\nn {:>3} {} l {:>2} c {:>4x} ({:x}) ",
@@ -1912,7 +1914,11 @@ fn zng_tr_flush_block(
         opt_lenb = 0;
         static_lenb = 0;
         state.static_len = 7;
-    } else if state.level > 0 {
+    } else {
+        // Level 0 compresses with `deflate_stored`, which writes its own blocks, so a block with
+        // symbols has a level above 0, and zlib's case for forcing a stored block, after
+        // `deflateParams` changed the level to 0, can't happen.
+        debug_assert!(state.level > 0);
         {
             let mut tmp = TreeDesc::EMPTY;
             core::mem::swap(&mut tmp, &mut state.l_desc);
@@ -1959,11 +1965,6 @@ fn zng_tr_flush_block(
         if static_lenb <= opt_lenb || state.strategy == Strategy::Fixed {
             opt_lenb = static_lenb;
         }
-    } else {
-        assert!(window_offset.is_some(), "lost buf");
-        /* force a stored block */
-        opt_lenb = stored_len as usize + 5;
-        static_lenb = stored_len as usize + 5;
     }
 
     #[allow(clippy::unnecessary_unwrap)]
@@ -2019,13 +2020,10 @@ pub(crate) fn flush_block_only(stream: &mut DeflateStream, is_last: bool) {
 }
 
 pub(crate) fn deflate(stream: &mut DeflateStream, flush: DeflateFlush) -> ReturnCode {
-    if stream.state.status == Status::Finish && flush != DeflateFlush::Finish {
-        return ReturnCode::StreamError;
-    }
-
-    if stream.avail_out == 0 {
-        return ReturnCode::BufError;
-    }
+    // `Compressor` refuses anything but `Finish` with no input once the stream is finishing, and
+    // calls with room for output, so zlib's errors for these can't happen.
+    debug_assert!(stream.state.status != Status::Finish || flush == DeflateFlush::Finish);
+    debug_assert!(stream.avail_out != 0);
 
     let old_flush = stream.state.last_flush;
     stream.state.last_flush = flush as i8;
@@ -2055,10 +2053,8 @@ pub(crate) fn deflate(stream: &mut DeflateStream, flush: DeflateFlush) -> Return
         return ReturnCode::BufError;
     }
 
-    /* User must not provide more input after the first FINISH: */
-    if stream.state.status == Status::Finish && stream.avail_in != 0 {
-        return ReturnCode::BufError;
-    }
+    /* User must not provide more input after the first FINISH: `Compressor` checks it. */
+    debug_assert!(stream.state.status != Status::Finish || stream.avail_in == 0);
 
     /* Write the header */
     if stream.state.status == Status::Init && stream.state.wrap == 0 {
@@ -2168,11 +2164,12 @@ pub(crate) fn deflate(stream: &mut DeflateStream, flush: DeflateFlush) -> Return
 
                         state.head.as_mut_slice().fill(0); // forget history
 
-                        if state.lookahead == 0 {
-                            state.strstart = 0;
-                            state.block_start = 0;
-                            state.insert = 0;
-                        }
+                        // Every algorithm ends a flushed block with all of its input consumed,
+                        // so there is no lookahead, and the window starts over.
+                        debug_assert_eq!(state.lookahead, 0);
+                        state.strstart = 0;
+                        state.block_start = 0;
+                        state.insert = 0;
                     }
                     DeflateFlush::Block => { /* fall through */ }
                     DeflateFlush::Finish => unreachable!("condition of outer surrounding if"),
@@ -2557,6 +2554,68 @@ impl DeflateAllocOffsets {
             sym_buf_pos,
             prev_pos,
             head_pos,
+        }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    fn compress(config: DeflateConfig, input: &[u8], flush: DeflateFlush) -> Vec<u8> {
+        let mut stream = init(config);
+        let mut output = vec![0u8; 1024];
+        stream.next_in = input.as_ptr().cast_mut();
+        stream.avail_in = input.len() as u32;
+        stream.next_out = output.as_mut_ptr();
+        stream.avail_out = output.len() as u32;
+        assert_eq!(deflate(&mut stream, flush), ReturnCode::Ok);
+        assert_eq!(stream.avail_in, 0);
+        output.truncate(output.len() - stream.avail_out as usize);
+        output
+    }
+
+    /// Omitting the tail of a sync or full flush leaves out exactly the empty stored block's
+    /// lengths, `SYNC_FLUSH_TAIL`, as RFC 7692 §7.2.1 has a sender do; with them put back, the
+    /// output decompresses to the input.
+    #[test]
+    fn omitted_sync_flush_tail_is_the_stored_lengths() {
+        let input = b"hello hello hello, a message with a message in it";
+        for level in [0, 1, 2, 6, 9] {
+            for flush in [DeflateFlush::SyncFlush, DeflateFlush::FullFlush] {
+                let config = DeflateConfig {
+                    level,
+                    wrap: 0,
+                    window_bits: 15,
+                    mem_level: 8,
+                    hash_bits: 16,
+                    strategy: Strategy::Default,
+                    omit_sync_flush_tail: false,
+                };
+                let full = compress(config, input, flush);
+                let omitted = compress(
+                    DeflateConfig {
+                        omit_sync_flush_tail: true,
+                        ..config
+                    },
+                    input,
+                    flush,
+                );
+                assert_eq!(
+                    [&omitted[..], &crate::SYNC_FLUSH_TAIL[..]].concat(),
+                    full,
+                    "level {level}, {flush:?}"
+                );
+
+                let mut decompressor = crate::Decompressor::new(crate::DecompressorOptions {
+                    format: crate::Format::Raw,
+                    window_bits: 15,
+                })
+                .unwrap();
+                let mut output = [0u8; 64];
+                let progress = decompressor.decompress(&full, &mut output).unwrap();
+                assert_eq!(&output[..progress.written_size], input);
+            }
         }
     }
 }

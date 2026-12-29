@@ -109,12 +109,13 @@ unsafe fn adler32_avx2_help(adler: u32, src: &[u8]) -> u32 {
     let mut adler1 = (adler >> 16) & 0xffff;
     let mut adler0 = adler & 0xffff;
 
+    // `align_to` leaves fewer than 32 bytes, a vector's alignment, before the first vector, so
+    // zlib-ng's case for 32 or more can't happen.
+    debug_assert!(before.len() < 32);
     let adler = if before.len() < 16 {
         adler32_len_16(adler0, before, adler1)
-    } else if before.len() < 32 {
-        adler32_len_64(adler0, before, adler1)
     } else {
-        adler
+        adler32_len_64(adler0, before, adler1)
     };
 
     adler1 = (adler >> 16) & 0xffff;
@@ -172,6 +173,17 @@ unsafe fn helper_32_bytes(mut adler0: u32, mut adler1: u32, src: &[__m256i]) -> 
         adler1 = hsum256(vs2) % BASE;
 
         (adler0, adler1)
+    }
+}
+
+#[cfg(test)]
+mod literal_test {
+    #[test]
+    fn m256i_literal_keeps_the_bytes_in_order() {
+        let bytes: [u8; 32] = core::array::from_fn(|i| (i as u8).wrapping_mul(37));
+        // SAFETY: `__m256i` is 32 bytes, and every bit pattern is a valid `[u8; 32]`.
+        let back: [u8; 32] = unsafe { core::mem::transmute(super::__m256i_literal(bytes)) };
+        assert_eq!(back, bytes);
     }
 }
 

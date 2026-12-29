@@ -106,3 +106,30 @@ impl<'a> Pending<'a> {
         }
     }
 }
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    /// Rewinding all of the pending bytes, like writing them all, gives back the whole buffer.
+    #[test]
+    fn rewinding_everything_frees_the_buffer() {
+        let mut storage = [MaybeUninit::<u8>::uninit(); 8];
+        // SAFETY: `storage` holds 8 bytes, and nothing else uses it while `pending` lives.
+        let mut pending = unsafe { Pending::from_raw_parts(storage.as_mut_ptr(), storage.len()) };
+        pending.extend(b"abcdef");
+        pending.advance(2);
+        assert_eq!(pending.pending(), b"cdef");
+        assert_eq!(pending.remaining(), 2);
+
+        pending.rewind(2);
+        assert_eq!(pending.pending(), b"cd");
+        assert_eq!(pending.remaining(), 4);
+
+        pending.rewind(2);
+        assert_eq!(pending.pending(), b"");
+        assert_eq!(pending.remaining(), 8);
+        pending.extend(b"12345678");
+        assert_eq!(pending.pending(), b"12345678");
+    }
+}

@@ -73,15 +73,10 @@ pub fn deflate_quick<const B: u32>(stream: &mut DeflateStream, flush: DeflateFlu
             flush_pending(stream);
             state = &mut *stream.state;
             if stream.avail_out == 0 {
-                return if last
-                    && stream.avail_in == 0
-                    && state.bit_writer.bits_valid == 0
-                    && state.block_open == 0
-                {
-                    BlockState::FinishStarted
-                } else {
-                    BlockState::NeedMore
-                };
+                // zlib-ng returns `finish_started` here for the last block once it is closed, but
+                // with `Finish` the block opened above stays open until the loop ends.
+                debug_assert!(!last || state.block_open != 0);
+                return BlockState::NeedMore;
             }
         }
 
@@ -127,24 +122,26 @@ pub fn deflate_quick<const B: u32>(stream: &mut DeflateStream, flush: DeflateFlu
                         &match_start[2..],
                     ) + 2;
 
-                    if match_len >= WANT_MIN_MATCH {
-                        match_len = Ord::min(match_len, state.lookahead);
-                        match_len = Ord::min(match_len, STD_MAX_MATCH);
+                    // The first four bytes are equal, so the comparison from the third finds at
+                    // least two, and the match is at least `WANT_MIN_MATCH` long, which zlib-ng
+                    // checks again.
+                    debug_assert!(match_len >= WANT_MIN_MATCH);
+                    match_len = Ord::min(match_len, state.lookahead);
+                    match_len = Ord::min(match_len, STD_MAX_MATCH);
 
-                        // TODO do this with a debug_assert?
-                        // check_match(s, state.strstart, hash_head, match_len);
+                    // TODO do this with a debug_assert?
+                    // check_match(s, state.strstart, hash_head, match_len);
 
-                        // The `dist` value is a distance within the window,
-                        // and MAX_WBITS == 15 (32k), hence a u16 can always represent this value.
-                        let dist = u16::try_from(dist).unwrap();
+                    // The `dist` value is a distance within the window,
+                    // and MAX_WBITS == 15 (32k), hence a u16 can always represent this value.
+                    let dist = u16::try_from(dist).unwrap();
 
-                        state
-                            .bit_writer
-                            .emit_dist_static((match_len - STD_MIN_MATCH) as u8, dist);
-                        state.lookahead -= match_len;
-                        state.strstart += match_len;
-                        continue;
-                    }
+                    state
+                        .bit_writer
+                        .emit_dist_static((match_len - STD_MIN_MATCH) as u8, dist);
+                    state.lookahead -= match_len;
+                    state.strstart += match_len;
+                    continue;
                 }
             }
             str_val as u8

@@ -45,11 +45,11 @@ impl Allocator {
 
     /// Allocates `len` zeroed bytes, aligned to 64 bytes.
     #[cfg(test)]
-    pub(crate) fn allocate_zeroed_buffer(&self, len: usize) -> Option<NonNull<u8>> {
+    pub(crate) fn allocate_zeroed_buffer(&self, len: usize) -> NonNull<u8> {
         let pointer = self.allocate_slice_raw::<u8>(len);
         // SAFETY: the allocation holds `len` bytes.
         unsafe { pointer.as_ptr().write_bytes(0, len) };
-        Some(pointer)
+        pointer
     }
 
     /// # Safety
@@ -78,7 +78,7 @@ mod tests {
         // SAFETY: the pointer was allocated above, for three `u16`s.
         unsafe { Allocator.deallocate(pointer.as_ptr(), 3) };
 
-        let pointer = Allocator.allocate_zeroed_buffer(65).unwrap();
+        let pointer = Allocator.allocate_zeroed_buffer(65);
         // SAFETY: the buffer was allocated above, for 65 zeroed bytes.
         let bytes = unsafe { core::slice::from_raw_parts(pointer.as_ptr(), 65) };
         assert_eq!(bytes, [0; 65]);

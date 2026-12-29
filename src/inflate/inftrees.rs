@@ -278,6 +278,14 @@ mod test {
         let bits = 1;
         let ret = inflate_table(CodeType::Dists, &lens[..16], &mut next, bits, &mut work);
         assert_eq!(ret, InflateTable::EnoughIsNotEnough);
+
+        // Likewise for a literal/length table, larger than `ENOUGH_LENS`: a 15-bit root table,
+        // or a 1-bit one whose second entry needs a 14-bit subtable.
+        let mut next = [Code::default(); crate::ENOUGH_LENS];
+        let ret = inflate_table(CodeType::Lens, &lens[..16], &mut next, 15, &mut work);
+        assert_eq!(ret, InflateTable::EnoughIsNotEnough);
+        let ret = inflate_table(CodeType::Lens, &lens[..16], &mut next, 1, &mut work);
+        assert_eq!(ret, InflateTable::EnoughIsNotEnough);
     }
 
     fn build_fixed_length_table(work: &mut [u16]) -> [Code; 512] {

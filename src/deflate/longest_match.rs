@@ -111,7 +111,9 @@ fn longest_match_help<const SLOW: bool>(
             // to cur_match). We cannot use s->prev[strstart+1,...] immediately, because
             // these strings are not yet inserted into the hash table.
             let Some([_cur_match, scan1, scan2, scanrest @ ..]) = scan.get(..best_len + 1) else {
-                panic!("invalid scan");
+                // `best_len` is at least `STD_MIN_MATCH`, and at most the lookahead, which `scan`
+                // extends past.
+                unreachable!("invalid scan");
             };
 
             let mut hash = 0;
@@ -322,27 +324,18 @@ fn longest_match_help<const SLOW: bool>(
                 /* Switch cur_match to next_pos chain */
                 cur_match = next_pos;
 
-                /* Try hash head at len-(STD_MIN_MATCH-1) position to see if we could get
-                 * a better cur_match at the end of string. Using (STD_MIN_MATCH-1) lets
-                 * us include one more byte into hash - the byte which will be checked
-                 * in main loop now, and which allows to grow match by 1.
-                 */
-                let [scan0, scan1, scan2, ..] = scan[len - (STD_MIN_MATCH + 1)..] else {
-                    panic!("index out of bounds");
-                };
-
-                let mut hash = 0;
-                hash = state.update_hash::<0>(hash, scan0 as u32);
-                hash = state.update_hash::<0>(hash, scan1 as u32);
-                hash = state.update_hash::<0>(hash, scan2 as u32);
-
-                pos = state.head.as_slice()[hash as usize];
-                if pos < cur_match {
-                    match_offset = (len - (STD_MIN_MATCH + 1)) as Pos;
-                    if pos <= limit_base + match_offset {
-                        return break_matching(state, best_len, match_start);
-                    }
-                    cur_match = pos;
+                // zlib-ng then switches to the chain of the hash at `len - (STD_MIN_MATCH + 1)`
+                // when its head is more distant than `cur_match`. It never is: the match just
+                // found has those bytes at `match_start + len - (STD_MIN_MATCH + 1)`, before
+                // `strstart`, and every position before `strstart` is in the hash table (the last
+                // two of a flushed block once more input comes), so the head is at least there,
+                // and `cur_match` is at most `match_start`.
+                #[cfg(debug_assertions)]
+                {
+                    let hash = scan[len - (STD_MIN_MATCH + 1)..][..STD_MIN_MATCH]
+                        .iter()
+                        .fold(0, |hash, &byte| state.update_hash::<0>(hash, byte as u32));
+                    debug_assert!(state.head.as_slice()[hash as usize] >= cur_match);
                 }
 
                 /* Update offset-dependent variables */

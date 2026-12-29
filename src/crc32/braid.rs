@@ -165,6 +165,22 @@ mod test {
         !crc
     }
 
+    /// The tables are built at compile time; built again at run time, they are the same, and the
+    /// byte table has the CRC-32 of each byte, as zlib's `crc_table` does.
+    #[test]
+    fn tables_built_at_run_time_match() {
+        let byte = build_crc32_table::<256, 1, 1>();
+        assert_eq!(byte, CRC32_BYTE_TABLE);
+        assert_eq!(byte[0][0], 0);
+        assert_eq!(byte[0][1], 0x7707_3096);
+        assert_eq!(byte[0][255], 0x2d02_ef8d);
+        assert_eq!(build_crc32_table::<256, W, 1>(), CRC32_WORD_TABLE);
+        assert_eq!(
+            build_crc32_table::<256, W, 5>(),
+            Crc32BraidTable::<5>::TABLE
+        );
+    }
+
     #[test]
     fn empty_is_identity() {
         assert_eq!(crc32_naive(&[], 32), 32);

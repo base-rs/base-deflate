@@ -225,18 +225,10 @@ fn insert_match<const B: u32>(state: &mut State, mut m: Match) {
 
     /* matches that are not long enough we need to emit as literals */
     if (m.match_length as usize) < WANT_MIN_MATCH {
-        m.strstart += 1;
-        m.match_length -= 1;
-        if m.match_length > 0 && m.strstart >= m.orgstart {
-            if m.strstart + m.match_length > m.orgstart {
-                state.insert_string::<B>(m.strstart as usize, m.match_length as usize);
-            } else {
-                state.insert_string::<B>(
-                    m.strstart as usize,
-                    (m.orgstart - m.strstart + 1) as usize,
-                );
-            }
-        }
+        // `deflate_medium` makes every match shorter than `WANT_MIN_MATCH` a literal of one byte,
+        // whose string is in the table already, so zlib-ng's insertion of the rest has nothing to
+        // insert.
+        debug_assert_eq!(m.match_length, 1);
         return;
     }
 
@@ -248,16 +240,13 @@ fn insert_match<const B: u32>(state: &mut State, mut m: Match) {
         m.match_length -= 1; /* string at strstart already in table */
         m.strstart += 1;
 
+        // A match starts at `orgstart`, where it was found, or before it, where `fizzle_matches`
+        // moved it, which also put `orgstart` one past where it was found; either way it ends
+        // after `orgstart`, so zlib-ng's cases for a match that doesn't can't happen.
+        debug_assert!(m.strstart + m.match_length > m.orgstart);
         if m.strstart >= m.orgstart {
-            if m.strstart + m.match_length > m.orgstart {
-                state.insert_string::<B>(m.strstart as usize, m.match_length as usize);
-            } else {
-                state.insert_string::<B>(
-                    m.strstart as usize,
-                    (m.orgstart - m.strstart + 1) as usize,
-                );
-            }
-        } else if m.orgstart < m.strstart + m.match_length {
+            state.insert_string::<B>(m.strstart as usize, m.match_length as usize);
+        } else {
             state.insert_string::<B>(
                 m.orgstart as usize,
                 (m.strstart + m.match_length - m.orgstart) as usize,
@@ -267,12 +256,9 @@ fn insert_match<const B: u32>(state: &mut State, mut m: Match) {
         m.strstart += m.match_length;
         m.match_length = 0;
 
-        if (m.strstart as usize) >= (STD_MIN_MATCH - 2) {
-            StandardHashCalc::quick_insert_string::<B>(
-                state,
-                m.strstart as usize + 2 - STD_MIN_MATCH,
-            );
-        }
+        // The match is at least `WANT_MIN_MATCH` long, so `strstart` is past
+        // `STD_MIN_MATCH - 2`, which zlib-ng checks again.
+        StandardHashCalc::quick_insert_string::<B>(state, m.strstart as usize + 2 - STD_MIN_MATCH);
 
         /* If lookahead < WANT_MIN_MATCH, ins_h is garbage, but it does not
          * matter since it will be recomputed at next deflate call.
@@ -292,9 +278,8 @@ fn fizzle_matches(window: &[u8], max_dist: usize, current: &mut Match, next: &mu
         return;
     }
 
-    if current.match_length > 1 + next.strstart {
-        return;
-    }
+    // `next` starts where `current` ends, so this zlib-ng check of `next.strstart` always passes.
+    debug_assert!(current.match_length <= 1 + next.strstart);
 
     let m = &window[(-(current.match_length as isize) + 1 + next.match_start as isize) as usize..];
     let orig = &window[(-(current.match_length as isize) + 1 + next.strstart as isize) as usize..];
@@ -322,9 +307,13 @@ fn fizzle_matches(window: &[u8], max_dist: usize, current: &mut Match, next: &mu
         if c.match_length < 1 {
             break;
         }
-        if n.strstart <= limit {
-            break;
-        }
+        // zlib-ng also stops at `limit`, which takes `max_dist` moves, and so a current match
+        // longer than `max_dist` whose last `max_dist` bytes precede `next`'s source too. Both
+        // distances are then periods of those bytes, and so, by Fine and Wilf's theorem, is
+        // their greatest common divisor, which carries the current match on into `next`. So the
+        // current match must have stopped at 258 bytes, but then `insert_match` didn't hash it,
+        // and no source within `max_dist` of `next` was in the table to find.
+        debug_assert!(n.strstart > limit);
         if n.match_length >= 256 {
             break;
         }

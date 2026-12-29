@@ -62,11 +62,6 @@ impl<'a> Window<'a> {
         self.size
     }
 
-    pub(crate) fn set_size(&mut self, size: usize) {
-        assert!(size + Self::padding() <= self.buf.len());
-        self.size = size;
-    }
-
     /// number of bytes in the window. Saturates at `Self::capacity`.
     pub fn have(&self) -> usize {
         self.have
@@ -185,17 +180,17 @@ impl<'a> Window<'a> {
     }
 
     #[cfg(test)]
-    pub fn new_in(alloc: &crate::allocate::Allocator, window_bits: usize) -> Option<Self> {
+    pub fn new_in(alloc: &crate::allocate::Allocator, window_bits: usize) -> Self {
         let len = (1 << window_bits) + Self::padding();
-        let ptr = alloc.allocate_zeroed_buffer(len)?;
+        let ptr = alloc.allocate_zeroed_buffer(len);
 
-        Some(Self {
+        Self {
             // SAFETY: the allocation above holds `len` zeroed bytes, and only this window uses it.
             buf: unsafe { WeakSliceMut::from_raw_parts_mut(ptr.as_ptr(), len) },
             size: 1 << window_bits,
             have: 0,
             next: 0,
-        })
+        }
     }
 
     // padding required so that SIMD operations going out-of-bounds are not a problem
@@ -209,7 +204,7 @@ mod test {
     use super::*;
 
     fn alloc_window(window_bits_log2: usize) -> Window<'static> {
-        let mut window = Window::new_in(&crate::allocate::Allocator, window_bits_log2).unwrap();
+        let mut window = Window::new_in(&crate::allocate::Allocator, window_bits_log2);
         window.have = 0;
         window.next = 0;
         window

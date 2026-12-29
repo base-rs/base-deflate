@@ -16,8 +16,8 @@
 const MAX_COMPARE_SIZE: usize = 256;
 
 pub fn compare256_slice(src0: &[u8], src1: &[u8]) -> usize {
-    let src0 = first_chunk::<_, 256>(src0).unwrap();
-    let src1 = first_chunk::<_, 256>(src1).unwrap();
+    let src0 = src0.first_chunk::<256>().unwrap();
+    let src1 = src1.first_chunk::<256>().unwrap();
 
     compare256(src0, src1)
 }
@@ -32,12 +32,12 @@ pub use compare256_slice as compare256_quick_slice;
 #[cfg(target_arch = "aarch64")]
 #[inline]
 pub fn compare256_quick_slice(src0: &[u8], src1: &[u8]) -> usize {
-    let src0 = first_chunk::<_, 256>(src0).unwrap();
-    let src1 = first_chunk::<_, 256>(src1).unwrap();
+    let src0 = src0.first_chunk::<256>().unwrap();
+    let src1 = src1.first_chunk::<256>().unwrap();
 
     // `neon::compare256` only returns after comparing 64 bytes, so check the first 16 here.
-    let a = u128::from_ne_bytes(*first_chunk(src0).unwrap());
-    let b = u128::from_ne_bytes(*first_chunk(src1).unwrap());
+    let a = u128::from_ne_bytes(*src0.first_chunk().unwrap());
+    let b = u128::from_ne_bytes(*src1.first_chunk().unwrap());
 
     let diff = a ^ b;
     if diff != 0 {
@@ -111,17 +111,6 @@ fn every_level_matches_generic() {
 
 pub fn compare256_rle_slice(byte: u8, src: &[u8]) -> usize {
     rust::compare256_rle(byte, src)
-}
-
-#[inline]
-pub const fn first_chunk<T, const N: usize>(slice: &[T]) -> Option<&[T; N]> {
-    if slice.len() < N {
-        None
-    } else {
-        // SAFETY: We explicitly check for the correct number of elements,
-        //   and do not let the reference outlive the slice.
-        Some(unsafe { &*(slice.as_ptr() as *const [T; N]) })
-    }
 }
 
 mod rust {
