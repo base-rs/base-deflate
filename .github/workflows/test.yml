@@ -79,6 +79,8 @@ jobs:
 
   # Every architecture with SIMD code of its own, and big-endian and 32-bit ones, as upstream tests
   # them: natively on aarch64, and otherwise under qemu or wasmtime. Coverage counts only x86-64.
+  # Big-endian aarch64 has no prebuilt standard library, so it is built from source on a pinned
+  # nightly, with Arm's cross toolchain as linker and to build zlib-ng.
   architectures:
     name: architectures (${{ matrix.target }})
     strategy:
@@ -92,6 +94,11 @@ jobs:
             os: ubuntu-latest
             toolchain: stable
             packages: gcc-i686-linux-gnu g++-i686-linux-gnu
+          - target: aarch64_be-unknown-linux-gnu
+            os: ubuntu-26.04
+            toolchain: nightly-2026-12-01
+            build-std: -Zbuild-std
+            packages: qemu-user
           - target: s390x-unknown-linux-gnu
             os: ubuntu-26.04
             toolchain: stable
@@ -126,6 +133,12 @@ jobs:
       CARGO_TARGET_POWERPC64_UNKNOWN_LINUX_GNU_RUNNER: qemu-ppc64 -L /usr/powerpc64-linux-gnu
       CARGO_TARGET_LOONGARCH64_UNKNOWN_LINUX_GNU_LINKER: loongarch64-linux-gnu-gcc
       CARGO_TARGET_LOONGARCH64_UNKNOWN_LINUX_GNU_RUNNER: qemu-loongarch64 -L /usr/loongarch64-linux-gnu
+      CARGO_TARGET_AARCH64_BE_UNKNOWN_LINUX_GNU_LINKER: /tmp/arm-gnu-toolchain-14.2.rel1-x86_64-aarch64_be-none-linux-gnu/bin/aarch64_be-none-linux-gnu-gcc
+      CC_aarch64_be_unknown_linux_gnu: /tmp/arm-gnu-toolchain-14.2.rel1-x86_64-aarch64_be-none-linux-gnu/bin/aarch64_be-none-linux-gnu-gcc
+      CXX_aarch64_be_unknown_linux_gnu: /tmp/arm-gnu-toolchain-14.2.rel1-x86_64-aarch64_be-none-linux-gnu/bin/aarch64_be-none-linux-gnu-g++
+      AR_aarch64_be_unknown_linux_gnu: /tmp/arm-gnu-toolchain-14.2.rel1-x86_64-aarch64_be-none-linux-gnu/bin/aarch64_be-none-linux-gnu-ar
+      # The toolchain's own C library and runtime, which the test binaries link against.
+      CARGO_TARGET_AARCH64_BE_UNKNOWN_LINUX_GNU_RUNNER: qemu-aarch64_be -L /tmp/arm-gnu-toolchain-14.2.rel1-x86_64-aarch64_be-none-linux-gnu/aarch64_be-none-linux-gnu/libc -E LD_LIBRARY_PATH=/tmp/arm-gnu-toolchain-14.2.rel1-x86_64-aarch64_be-none-linux-gnu/aarch64_be-none-linux-gnu/lib64
       # zlib-ng, which the tests compare with, is built for WASI with the WASI SDK.
       WASI_SDK_PATH: /tmp/wasi-sdk-24.0-x86_64-linux
       CC_wasm32_wasip1: /tmp/wasi-sdk-24.0-x86_64-linux/bin/clang
@@ -140,8 +153,9 @@ jobs:
         timeout-minutes: 5
         with:
           toolchain: ${{ matrix.toolchain }}
-          targets: ${{ matrix.target }}
-          components: clippy
+          # A target built from source has no standard library to install, only its source.
+          targets: ${{ !matrix.build-std && matrix.target || '' }}
+          components: ${{ matrix.build-std && 'clippy, rust-src' || 'clippy' }}
       - name: Install the cross compiler and emulator
         if: matrix.packages != ''
         timeout-minutes: 10
@@ -153,9 +167,17 @@ jobs:
           set -o pipefail
           curl -sSfL https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-24/wasi-sdk-24.0-x86_64-linux.tar.gz | tar xz --directory /tmp
           curl -sSfL https://github.com/bytecodealliance/wasmtime/releases/download/v52.0.1/wasmtime-v52.0.1-x86_64-linux.tar.xz | tar xJ --directory /tmp
-      - run: cargo clippy --target ${{ matrix.target }} --all-targets --all-features --locked -- -D warnings
+      - name: Install Arm's big-endian aarch64 toolchain
+        if: matrix.target == 'aarch64_be-unknown-linux-gnu'
+        timeout-minutes: 5
+        run: |
+          curl -sSfL -o /tmp/aarch64_be.tar.xz https://developer.arm.com/-/media/Files/downloads/gnu/14.2.rel1/binrel/arm-gnu-toolchain-14.2.rel1-x86_64-aarch64_be-none-linux-gnu.tar.xz
+          echo "0ea5d00d0ba4c5d16bc8e140d434c54367516b568a146d724936c589a2f56aaf  /tmp/aarch64_be.tar.xz" | sha256sum --check
+          tar xJf /tmp/aarch64_be.tar.xz --directory /tmp
+          test -x "$CARGO_TARGET_AARCH64_BE_UNKNOWN_LINUX_GNU_LINKER"
+      - run: cargo clippy ${{ matrix.build-std }} --target ${{ matrix.target }} --all-targets --all-features --locked -- -D warnings
         timeout-minutes: 10
-      - run: cargo test --target ${{ matrix.target }} --all-targets --all-features --locked
+      - run: cargo test ${{ matrix.build-std }} --target ${{ matrix.target }} --all-targets --all-features --locked
         timeout-minutes: 30
 
   # The engine's unsafe code, checked under both aliasing models as two parallel jobs, on a pinned

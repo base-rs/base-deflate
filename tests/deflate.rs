@@ -430,10 +430,6 @@ fn bound_saturates() {
 /// `compressBound`, which is `deflateBound` with the default options.
 #[test]
 #[cfg_attr(miri, ignore = "calls zlib-ng")]
-#[cfg_attr(
-    all(target_arch = "aarch64", target_endian = "big"),
-    ignore = "zlib-ng is wrong on big-endian aarch64"
-)]
 #[cfg_attr(target_endian = "big", ignore = "zlib-ng's DFLTCC changes its bounds")]
 fn test_compress_bound() {
     fn test(input_size: u32) -> bool {
