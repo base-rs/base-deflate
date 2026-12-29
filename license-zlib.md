@@ -104,6 +104,29 @@ The license above applies to these files, which come from `zlib`:
 - `src/inflate/writer.rs`
 - `src/lib.rs`
 - `src/weak_slice.rs`
+- `tests/data/blow_up_the_stack_1.gz`
+- `tests/data/blow_up_the_stack_2.gz`
+- `tests/data/compression-corpus/The fastest WASM zlib.md.gzip-0.gz`
+- `tests/data/compression-corpus/The fastest WASM zlib.md.gzip-9.gz`
+- `tests/data/compression-corpus/The fastest WASM zlib.md.gzip-filtered-9.gz`
+- `tests/data/compression-corpus/The fastest WASM zlib.md.gzip-fixed-9.gz`
+- `tests/data/compression-corpus/The fastest WASM zlib.md.gzip-huffman-9.gz`
+- `tests/data/compression-corpus/The fastest WASM zlib.md.gzip-rle-9.gz`
+- `tests/data/fireworks.jpg`
+- `tests/data/issue-109.gz`
+- `tests/data/issue-169.js`
+- `tests/data/lcet10.txt`
+- `tests/data/op-len-edge-case.zraw`
+- `tests/data/read_buf_window_uninitialized.txt`
+- `tests/data/window-match-bug.zraw`
+- `tests/data/zlib-ng/CVE-2018-25032/default.txt`
+- `tests/data/zlib-ng/CVE-2018-25032/fixed.txt`
+- `tests/data/zlib-ng/GH-382/defneg3.dat`
+- `tests/deflate.rs`
+- `tests/end_to_end.rs`
+- `tests/inflate.rs`
+- `tests/support/mod.rs`
+- `tests/zlib_ng_cve.rs`
 
 <!-- `cargo bake license:update` writes the license above this comment, and keeps what follows it. -->
 

@@ -1,3 +1,9 @@
+// Released under the zlib License.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2026, by Samuel Williams.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
 //! Inputs from zlib-ng's regression tests for CVE-2018-25032 and its GitHub issue 382.
 //!
 //! Derived from zlib-rs's `test-libz-rs-sys/src/zlib_ng_cve.rs`.

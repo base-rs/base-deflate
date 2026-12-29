@@ -1,3 +1,9 @@
+// Released under the zlib License.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2026, by Samuel Williams.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
 //! What the tests share: zlib-ng, through libz-sys in its zlib-compatible build, behind a safe
 //! interface shaped like base-deflate's, and helpers to run the same steps through both.
 //!

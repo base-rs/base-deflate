@@ -1,3 +1,9 @@
+// Released under the zlib License.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2026, by Samuel Williams.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
 //! Compression and decompression across every option, with zlib-ng on either side.
 //!
 //! Derived from zlib-rs's `test-libz-rs-sys/src/end_to_end.rs`; see `design/tests.md`.
