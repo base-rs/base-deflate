@@ -29,6 +29,34 @@ const OUTPUT_SIZE_LIMIT: usize = 1 << 20;
 /// with a whole one.
 const SPLIT_OUTPUT_SIZE_LIMIT: usize = 1 << 16;
 
+/// Checks that zlib-ng, reading `data` into rooms of a byte, so that no distance reaches into a
+/// call's output, refuses a distance as too far back after `written_size` bytes, or reads all of
+/// `data` there, where the input ends in the distance's extra bits, which base-deflate needn't
+/// read to refuse it.
+fn check_too_far_back(window_bits: i32, data: &[u8], written_size: usize) {
+    let mut ng = common::NgInflater::new(window_bits);
+    let mut rest = data;
+    let mut ng_written_size = 0;
+    loop {
+        let progress = ng.inflate(rest, &mut [0]);
+        rest = &rest[progress.read_size..];
+        ng_written_size += progress.written_size;
+        assert!(ng_written_size <= written_size, "zlib-ng wrote past {written_size}: {progress:?}");
+        match progress.code {
+            libz_sys::Z_OK if progress.read_size > 0 || progress.written_size > 0 => {}
+            libz_sys::Z_DATA_ERROR => {
+                assert_eq!(progress.message, "invalid distance too far back");
+                break;
+            }
+            _ => {
+                assert!(rest.is_empty(), "zlib-ng stopped with input left: {progress:?}");
+                break;
+            }
+        }
+    }
+    assert_eq!(ng_written_size, written_size);
+}
+
 fuzz_target!(|input: Input| {
     let options = input.options.decompressor();
 
@@ -59,11 +87,12 @@ fuzz_target!(|input: Input| {
 
     let mut decompressor = Decompressor::new(options).unwrap();
     let window_bits = i32::from(options.window_bits);
-    let mut ng = common::NgInflater::new(match options.format {
+    let ng_window_bits = match options.format {
         Format::Raw => -window_bits,
         Format::Zlib => window_bits,
         Format::Gzip => window_bits + 16,
-    });
+    };
+    let mut ng = common::NgInflater::new(ng_window_bits);
     let mut room = vec![0; 1 << 16];
     let mut ng_room = vec![0; 1 << 16];
     let mut outputs = common::output_sizes(&input.output_sizes);
@@ -72,6 +101,7 @@ fuzz_target!(|input: Input| {
         let mut piece = &input.data[range];
         loop {
             let size = outputs.next().unwrap().min(room.len());
+            let before_size = decompressor.total_written_size();
             let result = decompressor.decompress(piece, &mut room[..size]);
             let expected = ng.inflate(piece, &mut ng_room[..size]);
             match (result, expected.code) {
@@ -95,9 +125,16 @@ fuzz_target!(|input: Input| {
                 (_, libz_sys::Z_DATA_ERROR) if expected.message.contains("incorrect data check") => return,
                 // The one difference: RFC 1951 §3.2 forbids a distance that goes back further than
                 // the window, and base-deflate refuses one wherever it is, while zlib-ng refuses
-                // it only if the bytes are no longer in the call's output, if at all. Until then
-                // the two agree, so zlib-ng's result in this call, error or not, comes after it.
-                (Err(DecompressError::InvalidData { reason: "invalid distance too far back" }), _) => return,
+                // it only if the bytes are no longer in the call's output. The two agree until
+                // then, and zlib-ng refuses it too when each call has a byte of room. A distance
+                // can't go back further than 32 KiB, so with a window of 15 bits they agree.
+                (Err(DecompressError::InvalidData { reason: "invalid distance too far back" }), _) if options.window_bits < 15 => {
+                    let failed_size = common::failed_call_size(&decompressor, before_size, size);
+                    assert!(expected.written_size >= failed_size, "{failed_size} {expected:?}");
+                    assert_eq!(room[..failed_size], ng_room[..failed_size]);
+                    check_too_far_back(ng_window_bits, input.data, written_size + failed_size);
+                    return;
+                }
                 (Err(DecompressError::InvalidData { reason }), libz_sys::Z_DATA_ERROR) => {
                     assert_eq!(reason, expected.message);
                     return;

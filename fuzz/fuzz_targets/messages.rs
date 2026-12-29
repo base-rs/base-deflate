@@ -175,13 +175,18 @@ fuzz_target!(|input: Input| {
     if let common::Outcome::Finished(output) | common::Outcome::Large(output) = &split {
         assert!(size_limit.is_none_or(|limit| output.len() as u64 <= limit));
     }
-    let mut decompressor = MessageDecompressor::new(decompressor_options, messages).unwrap();
-    let whole = common::read_message(
-        &mut decompressor,
-        &[input.junk],
-        &mut common::rooms(&[]),
-        JUNK_OUTPUT_SIZE_LIMIT + common::WHOLE_EXTRA_SIZE,
-    );
+    let read_whole = |rooms: &mut dyn Iterator<Item = usize>| {
+        let mut decompressor = MessageDecompressor::new(decompressor_options, messages).unwrap();
+        common::read_message(&mut decompressor, &[input.junk], rooms, JUNK_OUTPUT_SIZE_LIMIT + common::WHOLE_EXTRA_SIZE)
+    };
+    let mut whole = read_whole(&mut common::rooms(&[]));
+    // A failing call reports nothing of what it wrote, so after an error the input is read again
+    // into rooms of a byte, which leave at most a byte unreported, to say where the error came.
+    if let common::Outcome::Error { .. } = whole {
+        let fine = read_whole(&mut core::iter::repeat(1));
+        assert!(whole.agrees(&fine), "whole {whole:x?}\nfine {fine:x?}");
+        whole = fine;
+    }
     assert!(
         split.agrees(&whole),
         "{fragments:x?}\nsplit {split:x?}\nwhole {whole:x?}"

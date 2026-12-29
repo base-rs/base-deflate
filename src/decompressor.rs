@@ -17,7 +17,7 @@ use crate::{
 ///
 /// For any input, valid or not, and any size limit, the result doesn't depend on how the input is
 /// divided into calls or how the output room is given, empty rooms included: the same bytes are
-/// written, and the stream finishes, runs out of input or fails with the same error.
+/// reported written, and the stream finishes, runs out of input or fails with the same error.
 pub struct Decompressor {
     stream: InflateStream<'static>,
     options: DecompressorOptions,
@@ -163,6 +163,10 @@ impl Decompressor {
             // error doesn't depend on how much of that input this call has. The engine counts
             // what it writes even in a call that fails.
             if self.total_written_size() != written_size {
+                // The probe's byte was never output, so it is taken off the count, which the
+                // engine doesn't read again: after this, every call returns the error until a
+                // reset, which starts the count afresh.
+                self.stream.total_out -= 1;
                 self.limit_passed = true;
                 return Err(DecompressError::SizeLimit);
             }

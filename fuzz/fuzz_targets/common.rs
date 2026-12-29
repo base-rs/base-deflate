@@ -300,9 +300,23 @@ pub enum Outcome {
     Finished(Vec<u8>),
     /// A stream whose input ran out before it finished, with the output so far.
     Unfinished(Vec<u8>),
-    Error(DecompressError),
+    Error {
+        error: DecompressError,
+        /// The output before the error: what the calls before it reported, and for a stream what
+        /// the failing call wrote too, which `total_written_size` gives.
+        output: Vec<u8>,
+        /// How many bytes more the failing call may have written without reporting them: its
+        /// room for a message, and 0 for a stream.
+        unreported_size_limit: usize,
+    },
     /// Output that passed the read's output limit, so far.
     Large(Vec<u8>),
+}
+
+/// Whether `a` and `b` agree as far as both go.
+fn prefixes_agree(a: &[u8], b: &[u8]) -> bool {
+    let size = a.len().min(b.len());
+    a[..size] == b[..size]
 }
 
 impl Outcome {
@@ -310,15 +324,24 @@ impl Outcome {
     /// limit is `WHOLE_EXTRA_SIZE` larger.
     pub fn agrees(&self, whole: &Outcome) -> bool {
         match (self, whole) {
-            (Outcome::Large(split), Outcome::Large(whole)) => {
-                let size = split.len().min(whole.len());
-                split[..size] == whole[..size]
-            }
+            (Outcome::Large(split), Outcome::Large(whole)) => prefixes_agree(split, whole),
             (Outcome::Large(split), Outcome::Finished(whole) | Outcome::Unfinished(whole)) => whole.starts_with(split),
             (Outcome::Finished(split) | Outcome::Unfinished(split), Outcome::Large(whole)) => split.starts_with(whole),
-            // A call that fails returns none of its output, so the whole read's error may come
-            // after the split read stopped.
-            (Outcome::Large(_), Outcome::Error(_)) => true,
+            // The whole read's error may come after the split read stopped, but no further than
+            // the failing call could have written.
+            (Outcome::Large(split), Outcome::Error { output: whole, unreported_size_limit, .. }) => {
+                prefixes_agree(split, whole) && split.len() <= whole.len() + unreported_size_limit
+            }
+            // The same error at the same place, as far as each read reported it.
+            (
+                Outcome::Error { error: split_error, output: split, unreported_size_limit: split_unreported_size_limit },
+                Outcome::Error { error, output: whole, unreported_size_limit },
+            ) => {
+                split_error == error
+                    && prefixes_agree(split, whole)
+                    && split.len() <= whole.len() + unreported_size_limit
+                    && whole.len() <= split.len() + split_unreported_size_limit
+            }
             _ => self == whole,
         }
     }
@@ -329,7 +352,7 @@ impl Outcome {
 pub fn read_message(
     decompressor: &mut MessageDecompressor,
     fragments: &[&[u8]],
-    rooms: &mut impl Iterator<Item = usize>,
+    rooms: &mut (impl Iterator<Item = usize> + ?Sized),
     output_size_limit: usize,
 ) -> Outcome {
     let mut output = Vec::new();
@@ -352,10 +375,20 @@ pub fn read_message(
             }
             Err(error) => {
                 assert_eq!(decompressor.decompress_message(fragments, &mut [0; 8]), Err(error));
-                return Outcome::Error(error);
+                // A failing call reports nothing, so what it wrote is left out.
+                output.truncate(start);
+                return Outcome::Error { error, output, unreported_size_limit: room };
             }
         }
     }
+}
+
+/// The bytes a stream's failing call wrote into its room of `room` bytes, given the decompressor's
+/// `total_written_size` before it.
+pub fn failed_call_size(decompressor: &Decompressor, before_size: u64, room: usize) -> usize {
+    let size = (decompressor.total_written_size() - before_size) as usize;
+    assert!(size <= room, "{size} > {room}");
+    size
 }
 
 /// Reads a stream from `chunks`, one call or more for each, then with no input until the output
@@ -364,7 +397,7 @@ pub fn read_message(
 pub fn read_stream(
     decompressor: &mut Decompressor,
     chunks: &[&[u8]],
-    rooms: &mut impl Iterator<Item = usize>,
+    rooms: &mut (impl Iterator<Item = usize> + ?Sized),
     output_size_limit: usize,
 ) -> Outcome {
     let mut output = Vec::new();
@@ -376,6 +409,7 @@ pub fn read_stream(
             let room = rooms.next().unwrap();
             let start = output.len();
             output.resize(start + room, 0);
+            let before_size = decompressor.total_written_size();
             match decompressor.decompress(rest, &mut output[start..]) {
                 Ok(progress) => {
                     assert!(progress.written_size <= room && progress.read_size <= rest.len());
@@ -396,8 +430,9 @@ pub fn read_stream(
                     }
                 }
                 Err(error) => {
+                    output.truncate(start + failed_call_size(decompressor, before_size, room));
                     assert_eq!(decompressor.decompress(rest, &mut [0; 8]), Err(error));
-                    return Outcome::Error(error);
+                    return Outcome::Error { error, output, unreported_size_limit: 0 };
                 }
             }
         }

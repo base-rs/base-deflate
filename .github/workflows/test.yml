@@ -55,9 +55,9 @@ jobs:
         timeout-minutes: 5
       # The test binaries, which cargo builds under `target/`, run under the emulator, and the
       # doctests, which rustdoc builds in a temporary directory, run natively, since SDE stops them.
-      # Cargo gives its runner both, so the runner tells them apart by where the binary is. Bake
-      # runs the doctests without coverage, so they count for nothing in the gate either way, and a
-      # test binary run natively by mistake would fail the gate on a runner without AVX-512.
+      # Cargo gives its runner both, so the runner tells them apart by where the binary is, and
+      # stops the job on any other binary rather than guess. Bake runs the doctests without
+      # coverage, so they count for nothing in the gate either way.
       #
       # With one malloc arena: glibc maps a new arena for each thread that allocates, and SDE's Pin
       # sometimes holds the address glibc asks for, and stops the test process with "Non-fixed
@@ -72,18 +72,24 @@ jobs:
           #!/bin/sh
           case "\$1" in
             "$GITHUB_WORKSPACE"/target/*) exec env MALLOC_ARENA_MAX=1 "$SDE_PATH/sde64" -future -- "\$@" ;;
-            *) exec "\$@" ;;
+            "${TMPDIR:-/tmp}"/rustdoctest*) exec "\$@" ;;
+            *) echo "sde-runner: neither a test binary nor a doctest: \$1" >&2; exit 1 ;;
           esac
           EOF
           chmod +x "$RUNNER_TEMP/sde-runner"
           export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$RUNNER_TEMP/sde-runner"
+          # Under the emulator, `tests/splits.rs` checks a sample of the splits, which still
+          # reaches every region; the `platforms` job checks them all natively (`design/tests.md`).
+          export BASE_DEFLATE_SAMPLE_SPLITS=1
           cargo bake --locked test:coverage --all-targets true --all-features true
 
+  # Every test natively, `tests/splits.rs` with every split: on Linux x86-64 too, since the
+  # coverage job runs the test binaries under the emulator and samples the splits there.
   platforms:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -123,24 +129,29 @@ jobs:
             toolchain: nightly-2026-12-01
             build-std: -Zbuild-std
             packages: qemu-user
+            emulated: true
           - target: s390x-unknown-linux-gnu
             os: ubuntu-26.04
             toolchain: stable
             packages: gcc-s390x-linux-gnu g++-s390x-linux-gnu qemu-user
+            emulated: true
           # The `altivec` feature needs a nightly compiler, pinned so that a nightly change can't fail unrelated pull requests.
           - target: powerpc64le-unknown-linux-gnu
             os: ubuntu-26.04
             toolchain: nightly-2026-12-01
             packages: gcc-powerpc64le-linux-gnu g++-powerpc64le-linux-gnu qemu-user
+            emulated: true
           - target: powerpc64-unknown-linux-gnu
             os: ubuntu-26.04
             toolchain: nightly-2026-12-01
             packages: gcc-powerpc64-linux-gnu g++-powerpc64-linux-gnu qemu-user
+            emulated: true
           # LSX is stable from Rust 1.101.
           - target: loongarch64-unknown-linux-gnu
             os: ubuntu-26.04
             toolchain: nightly-2026-12-01
             packages: gcc-loongarch64-linux-gnu g++-loongarch64-linux-gnu qemu-user
+            emulated: true
           - target: wasm32-wasip1
             os: ubuntu-latest
             toolchain: stable
@@ -206,8 +217,12 @@ jobs:
           test -x "$CARGO_TARGET_AARCH64_BE_UNKNOWN_LINUX_GNU_LINKER"
       - run: cargo clippy ${{ matrix.build-std }} --target ${{ matrix.target }} --all-targets --all-features --locked -- -D warnings
         timeout-minutes: 10
+      # Under QEMU, `tests/splits.rs` checks a sample of the splits, as under Miri, since all of them
+      # take longer than the timeout; the native jobs check them all (`design/tests.md`).
       - run: cargo test ${{ matrix.build-std }} --target ${{ matrix.target }} --all-targets --all-features --locked
         timeout-minutes: 30
+        env:
+          BASE_DEFLATE_SAMPLE_SPLITS: ${{ matrix.emulated && '1' || '' }}
 
   # The engine's unsafe code, checked under both aliasing models as two parallel jobs, on a pinned
   # nightly so that a Miri change can't fail unrelated pull requests: the unit tests, again with

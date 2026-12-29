@@ -20,20 +20,63 @@ enum Outcome {
     Finished(Vec<u8>),
     /// A stream whose input ran out before it finished, with the output so far.
     Unfinished(Vec<u8>),
-    Error(DecompressError),
+    Error {
+        error: DecompressError,
+        /// The output before the error: what the calls before it reported, and for a stream what
+        /// the failing call wrote too, which `total_written_size` gives.
+        output: Vec<u8>,
+        /// How many bytes more the failing call may have written without reporting them: its
+        /// room for a message, and 0 for a stream.
+        unreported_size_limit: usize,
+    },
     /// Output that passed `OUTPUT_SIZE_LIMIT`, so far.
     Large(Vec<u8>),
+}
+
+/// Whether `a` and `b` agree as far as both go.
+fn prefixes_agree(a: &[u8], b: &[u8]) -> bool {
+    let size = a.len().min(b.len());
+    a[..size] == b[..size]
 }
 
 impl Outcome {
     /// Whether `self`, read with a split, is what reading the input whole gave.
     fn agrees(&self, whole: &Outcome) -> bool {
         match (self, whole) {
-            (Outcome::Large(split), Outcome::Large(whole))
-            | (Outcome::Large(split), Outcome::Finished(whole) | Outcome::Unfinished(whole))
-            | (Outcome::Finished(split) | Outcome::Unfinished(split), Outcome::Large(whole)) => {
-                let size = split.len().min(whole.len());
-                split[..size] == whole[..size]
+            (Outcome::Large(split), Outcome::Large(whole)) => prefixes_agree(split, whole),
+            (Outcome::Large(split), Outcome::Finished(whole) | Outcome::Unfinished(whole)) => {
+                whole.starts_with(split)
+            }
+            (Outcome::Finished(split) | Outcome::Unfinished(split), Outcome::Large(whole)) => {
+                split.starts_with(whole)
+            }
+            // The whole read's error may come after the split read stopped, but no further than
+            // the failing call could have written.
+            (
+                Outcome::Large(split),
+                Outcome::Error {
+                    output: whole,
+                    unreported_size_limit,
+                    ..
+                },
+            ) => prefixes_agree(split, whole) && split.len() <= whole.len() + unreported_size_limit,
+            // The same error at the same place, as far as each read reported it.
+            (
+                Outcome::Error {
+                    error: split_error,
+                    output: split,
+                    unreported_size_limit: split_unreported_size_limit,
+                },
+                Outcome::Error {
+                    error,
+                    output: whole,
+                    unreported_size_limit,
+                },
+            ) => {
+                split_error == error
+                    && prefixes_agree(split, whole)
+                    && split.len() <= whole.len() + unreported_size_limit
+                    && whole.len() <= split.len() + split_unreported_size_limit
             }
             _ => self == whole,
         }
@@ -88,10 +131,24 @@ fn read_message(
                     decompressor.decompress_message(fragments, &mut [0; 8]),
                     Err(error)
                 );
-                return Outcome::Error(error);
+                // A failing call reports nothing, so what it wrote is left out.
+                output.truncate(start);
+                return Outcome::Error {
+                    error,
+                    output,
+                    unreported_size_limit: room,
+                };
             }
         }
     }
+}
+
+/// The bytes a stream's failing call wrote into its room of `room` bytes, given the decompressor's
+/// `total_written_size` before it.
+fn failed_call_size(decompressor: &Decompressor, before_size: u64, room: usize) -> usize {
+    let size = (decompressor.total_written_size() - before_size) as usize;
+    assert!(size <= room, "{size} > {room}");
+    size
 }
 
 /// Reads a stream from `chunks`, one call or more for each, then with no input until the output
@@ -106,6 +163,7 @@ fn read_stream(decompressor: &mut Decompressor, chunks: &[&[u8]], rooms: &mut Ro
             let room = rooms.next();
             let start = output.len();
             output.resize(start + room, 0);
+            let before_size = decompressor.total_written_size();
             match decompressor.decompress(rest, &mut output[start..]) {
                 Ok(progress) => {
                     output.truncate(start + progress.written_size);
@@ -132,8 +190,13 @@ fn read_stream(decompressor: &mut Decompressor, chunks: &[&[u8]], rooms: &mut Ro
                     }
                 }
                 Err(error) => {
+                    output.truncate(start + failed_call_size(decompressor, before_size, room));
                     assert_eq!(decompressor.decompress(rest, &mut [0; 8]), Err(error));
-                    return Outcome::Error(error);
+                    return Outcome::Error {
+                        error,
+                        output,
+                        unreported_size_limit: 0,
+                    };
                 }
             }
         }
@@ -143,6 +206,15 @@ fn read_stream(decompressor: &mut Decompressor, chunks: &[&[u8]], rooms: &mut Ro
     } else {
         Outcome::Unfinished(output)
     }
+}
+
+/// Whether to check a sample of the splits rather than all of them: under Miri, and where
+/// `BASE_DEFLATE_SAMPLE_SPLITS` is set and not empty, as CI sets it for the architectures it
+/// emulates, since a full run there takes longer than its timeout. The full property is checked
+/// natively.
+fn sampled() -> bool {
+    cfg!(miri)
+        || std::env::var_os("BASE_DEFLATE_SAMPLE_SPLITS").is_some_and(|value| !value.is_empty())
 }
 
 /// A small xorshift generator, so that every run tries the same splits.
@@ -187,7 +259,7 @@ const ROOMS: [&[usize]; 9] = [
 /// Every placement of up to two cuts, empty fragments included, for short inputs; random cuts
 /// and rooms for longer ones.
 fn splits(size: usize, random: &mut Random) -> Splits {
-    let short_size = if cfg!(miri) { 6 } else { 16 };
+    let short_size = if sampled() { 6 } else { 16 };
     let mut fragments = Vec::new();
     let mut rooms: Vec<Vec<usize>> = ROOMS.iter().map(|sizes| sizes.to_vec()).collect();
     if size <= short_size {
@@ -197,7 +269,7 @@ fn splits(size: usize, random: &mut Random) -> Splits {
             }
         }
     } else {
-        let count = if cfg!(miri) { 4 } else { 200 };
+        let count = if sampled() { 4 } else { 200 };
         for _ in 0..count {
             let mut cuts: Vec<usize> = (0..random.below(9))
                 .map(|_| random.below(size + 1))
@@ -221,10 +293,11 @@ fn splits(size: usize, random: &mut Random) -> Splits {
             rooms.push(sizes);
         }
     }
-    if cfg!(miri) {
+    if sampled() {
         // One split, since a read takes about half a second under Miri, which checks the memory
-        // safety of resuming rather than the property, which the native run checks in full: a
-        // placement of the cuts, and steady rooms of a byte or rooms with empty ones between.
+        // safety of resuming, and an emulated architecture its own code paths, rather than the
+        // property, which the native run checks in full: a placement of the cuts, and steady
+        // rooms of a byte or rooms with empty ones between.
         fragments = vec![fragments.swap_remove(random.below(fragments.len()))];
         rooms = vec![[ROOMS[0], ROOMS[7]][random.below(2)].to_vec()];
     }
@@ -234,8 +307,8 @@ fn splits(size: usize, random: &mut Random) -> Splits {
 /// Variants of a valid input that are mostly invalid: cut short, with bits flipped, and with
 /// bytes after it.
 fn variants(input: &[u8]) -> Vec<Vec<u8>> {
-    if cfg!(miri) {
-        // The input, and one invalid variant of it, since Miri is slow.
+    if sampled() {
+        // The input, and one invalid variant of it.
         let mut flipped = input.to_vec();
         match flipped.get_mut(input.len() / 2) {
             Some(byte) => *byte ^= 0x01,
@@ -266,7 +339,7 @@ fn contents(random: &mut Random) -> Vec<Vec<u8>> {
     let json: Vec<u8> = (0..20)
         .flat_map(|index| format!("{{\"id\":{index},\"ok\":true}},").into_bytes())
         .collect();
-    if cfg!(miri) {
+    if sampled() {
         return vec![b"Hello".to_vec()];
     }
     vec![
@@ -311,10 +384,21 @@ fn message_framings() -> Vec<(Format, Messages)> {
     framings
 }
 
-/// Under Miri, one of `limits`, since Miri is slow; otherwise all of them.
-fn sample(mut limits: Vec<Option<u64>>, random: &mut Random) -> Vec<Option<u64>> {
-    if cfg!(miri) && !limits.is_empty() {
-        limits = vec![limits.swap_remove(random.below(limits.len()))];
+/// When sampled, one of `limits`: for a valid input, which `unlimited` says finished, the given
+/// one, `limits[0]`, under which a regression that refuses valid input shows, and otherwise one at
+/// random. When not sampled, all of them.
+fn sample(
+    mut limits: Vec<Option<u64>>,
+    unlimited: &Outcome,
+    random: &mut Random,
+) -> Vec<Option<u64>> {
+    if sampled() && !limits.is_empty() {
+        let index = if let Outcome::Finished(_) = unlimited {
+            0
+        } else {
+            random.below(limits.len())
+        };
+        limits = vec![limits.swap_remove(index)];
     }
     limits
 }
@@ -323,7 +407,7 @@ fn sample(mut limits: Vec<Option<u64>>, random: &mut Random) -> Vec<Option<u64>>
 /// `output_size`, the output of the valid input a variant was made from, which an invalid
 /// variant's output may reach or pass before its error.
 fn limits(size_limit: Option<u64>, output_size: usize, unlimited: &Outcome) -> Vec<Option<u64>> {
-    if cfg!(miri) {
+    if sampled() {
         // The given limit, or one a byte short of the valid input's output, as `sample` picks.
         return vec![
             size_limit,
@@ -372,14 +456,22 @@ fn check_message(
     });
     let mut limits = limits(options.size_limit, output_size, &unlimited);
     limits.retain(|limit| limit.is_none_or(|limit| limit >= before_size as u64));
-    let limits = sample(limits, random);
+    let limits = sample(limits, &unlimited, random);
     let splits = splits(payload.len(), random);
     for size_limit in limits {
         let options = DecompressorOptions {
             size_limit,
             ..options
         };
-        let whole = read(options, &[payload], &[1 << 16]);
+        let mut whole = read(options, &[payload], &[1 << 16]);
+        // A failing call reports nothing of what it wrote, so after an error the input is read
+        // again into rooms of a byte, which leave at most a byte unreported, to say where the
+        // error came.
+        if let Outcome::Error { .. } = whole {
+            let fine = read(options, &[payload], &[1]);
+            assert!(whole.agrees(&fine), "whole {whole:x?}\nfine {fine:x?}");
+            whole = fine;
+        }
         for ranges in &splits.fragments {
             let fragments: Vec<&[u8]> =
                 ranges.iter().map(|range| &payload[range.clone()]).collect();
@@ -405,7 +497,8 @@ fn check_stream(
         read_stream(&mut decompressor, chunks, &mut Rooms::new(rooms))
     };
     let unlimited = read(options, &[input], &[1 << 16]);
-    let limits = sample(limits(options.size_limit, output_size, &unlimited), random);
+    let limits = limits(options.size_limit, output_size, &unlimited);
+    let limits = sample(limits, &unlimited, random);
     let splits = splits(input.len(), random);
     for size_limit in limits {
         let options = DecompressorOptions {
@@ -430,17 +523,30 @@ fn check_stream(
 fn messages_read_alike_at_every_split() {
     let mut random = Random(0x2545_f491_4f6c_dd1d);
     let contents = contents(&mut random);
-    for (format, messages) in message_framings() {
-        // Under Miri, only the small window, whose allocation is quicker to set up;
-        // `streams_read_alike_at_every_split` runs the default 15-bit window under Miri.
-        let window_sizes: &[u8] = if cfg!(miri) {
+    let mut framings = message_framings();
+    if cfg!(miri) {
+        // Under Miri, which checks the memory safety of resuming, two framings: the tail omitted
+        // with context takeover, as WebSocket peers use it, and gzip with the tail kept, whose
+        // header and trailer a message reads too. `tests/messages.rs` runs every framing there.
+        framings.retain(|&(format, messages)| {
+            (messages.end == MessageEnd::SyncFlush(Tail::Omit) && messages.context_takeover)
+                || (format == Format::Gzip
+                    && messages.end == MessageEnd::SyncFlush(Tail::Keep)
+                    && !messages.context_takeover)
+        });
+        assert_eq!(framings.len(), 2);
+    }
+    for (format, messages) in framings {
+        // When sampled, only the small window, whose allocation is quicker to set up;
+        // `streams_read_alike_at_every_split` keeps the default 15-bit window then.
+        let windows: &[u8] = if sampled() {
             &[9]
         } else if format == Format::Raw {
             &[9, 15]
         } else {
             &[15]
         };
-        for &window_bits in window_sizes {
+        for &window_bits in windows {
             let compressor_options = CompressorOptions {
                 format,
                 window_bits,
@@ -464,9 +570,9 @@ fn messages_read_alike_at_every_split() {
                     .collect::<Vec<_>>()
             };
             for content in &contents {
-                // Alone, and after an earlier message that it may refer to; under Miri, one of
-                // the two, since Miri is slow.
-                let (check_alone, check_after) = if cfg!(miri) {
+                // Alone, and after an earlier message that it may refer to; when sampled, one of
+                // the two.
+                let (check_alone, check_after) = if sampled() {
                     let alone = random.below(2) == 0;
                     (alone, !alone)
                 } else {
@@ -506,16 +612,21 @@ fn raw_final_blocks_read_alike_at_every_split() {
         (&[0xf3, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00], 5),
         (&[0xfb, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x19], 7),
     ];
-    // As in `messages_read_alike_at_every_split`, the stream test runs 15 bits under Miri.
-    let window_sizes: &[u8] = if cfg!(miri) { &[9] } else { &[9, 15] };
-    for &window_bits in window_sizes {
+    // As in `messages_read_alike_at_every_split`, the stream test keeps 15 bits when sampled.
+    let windows: &[u8] = if sampled() { &[9] } else { &[9, 15] };
+    for &window_bits in windows {
         let options = DecompressorOptions {
             format: Format::Raw,
             window_bits,
             size_limit: None,
         };
-        for before in [None, Some(payloads[1].0)] {
-            for (payload, output_size) in payloads {
+        // Under Miri, alone or after an earlier message, in turn by payload.
+        let befores = [None, Some(payloads[1].0)];
+        for (index, (payload, output_size)) in payloads.into_iter().enumerate() {
+            for before in befores {
+                if cfg!(miri) && before.is_some() != (index % 2 == 1) {
+                    continue;
+                }
                 for payload in variants(payload) {
                     let payload = (&payload[..], output_size);
                     check_message(options, messages, before, payload, &mut random);
@@ -602,11 +713,17 @@ fn a_distance_past_a_small_window_reads_alike_at_every_split() {
         size_limit: None,
     };
     let mut decompressor = Decompressor::new(options).unwrap();
-    assert_eq!(
-        read_stream(&mut decompressor, &[&input], &mut Rooms::new(&[1 << 16])),
-        Outcome::Error(DecompressError::InvalidData {
-            reason: "invalid distance too far back"
-        })
+    let outcome = read_stream(&mut decompressor, &[&input], &mut Rooms::new(&[1 << 16]));
+    let reason = "invalid distance too far back";
+    assert!(
+        matches!(
+            outcome,
+            Outcome::Error {
+                error: DecompressError::InvalidData { reason: r },
+                ..
+            } if r == reason
+        ),
+        "{outcome:?}"
     );
     let mut random = Random(0x5851_f42d_4c95_7f2d);
     check_stream(options, (&input, 1054), &mut random);

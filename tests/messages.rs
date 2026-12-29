@@ -721,11 +721,51 @@ fn stream_size_limits_count_the_stream() {
             let size_limit = size_limit as usize;
             assert_eq!(&output[..size_limit], &data[..size_limit]);
             assert!(output[size_limit..].iter().all(|&byte| byte == 0xaa));
+            assert_eq!(decompressor.total_written_size(), size_limit as u64);
             assert_eq!(
                 decompressor.decompress(&[], &mut output),
                 Err(DecompressError::SizeLimit)
             );
         }
+    }
+}
+
+/// At the size limit, the count is the bytes in the output, though the decompressor decoded a byte
+/// past the limit to find that the output passes it.
+#[test]
+fn size_limits_count_only_the_output() {
+    let data = b"Hello, hello, hello";
+    let mut compressor = Compressor::new(CompressorOptions::default()).unwrap();
+    let mut compressed = vec![0; compressor.bound(data.len())];
+    let progress = compressor
+        .compress(data, &mut compressed, Flush::Finish)
+        .unwrap();
+    compressed.truncate(progress.written_size);
+    // Into one room, and split, with the limit in the middle of a call's room or at its end.
+    for (input_size, room) in [(compressed.len(), 64), (2, 1), (3, 3), (1, 5)] {
+        let mut decompressor = base_deflate::Decompressor::new(DecompressorOptions {
+            size_limit: Some(5),
+            ..DecompressorOptions::default()
+        })
+        .unwrap();
+        let mut output = [0xaa; 64];
+        let mut reported_size = 0;
+        let mut input = &compressed[..];
+        let error = loop {
+            let end = input_size.min(input.len());
+            let room = &mut output[reported_size..reported_size + room];
+            match decompressor.decompress(&input[..end], room) {
+                Ok(progress) => {
+                    input = &input[progress.read_size..];
+                    reported_size += progress.written_size;
+                }
+                Err(error) => break error,
+            }
+        };
+        assert_eq!(error, DecompressError::SizeLimit, "{input_size} {room}");
+        assert_eq!(decompressor.total_written_size(), 5, "{input_size} {room}");
+        assert_eq!(&output[..5], &data[..5], "{input_size} {room}");
+        assert!(output[5..].iter().all(|&byte| byte == 0xaa));
     }
 }
 

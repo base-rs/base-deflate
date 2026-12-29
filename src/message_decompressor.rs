@@ -17,7 +17,7 @@ use crate::{
 ///
 /// For any message, valid or not, and any size limit, the result doesn't depend on how the message
 /// is divided into fragments or how the output room is given, empty rooms included: the same bytes
-/// are written, and the message finishes or fails with the same error.
+/// are reported written, and the message finishes or fails with the same error.
 #[derive(Debug)]
 pub struct MessageDecompressor {
     decompressor: Decompressor,
@@ -315,7 +315,71 @@ impl MessageDecompressor {
 
 #[cfg(test)]
 mod test {
-    use crate::{DecompressorOptions, Format, MessageDecompressor, MessageEnd, Messages, Tail};
+    use crate::{
+        CompressorOptions, DecompressError, DecompressorOptions, Format, MessageCompressor,
+        MessageDecompressor, MessageEnd, Messages, Tail,
+    };
+
+    /// At the size limit, a message's count is the bytes in the output, though the decompressor
+    /// decoded a byte past the limit to find that the message passes it. The count is the inner
+    /// decompressor's, so it is checked here, inside the crate.
+    #[test]
+    fn size_limits_count_only_the_output() {
+        let messages = Messages {
+            end: MessageEnd::SyncFlush(Tail::Omit),
+            context_takeover: true,
+        };
+        let compressor_options = CompressorOptions {
+            format: Format::Raw,
+            ..CompressorOptions::default()
+        };
+        let mut compressor = MessageCompressor::new(compressor_options, messages).unwrap();
+        let compress = |compressor: &mut MessageCompressor, data: &[u8]| {
+            let mut payload = vec![0; compressor.bound(data.len())];
+            let size = compressor.compress_message([data], &mut payload).unwrap();
+            payload.truncate(size);
+            payload
+        };
+        // An earlier message, so that this one's count starts after it.
+        let earlier = compress(&mut compressor, b"Hi");
+        let data = b"Hello, hello, hello";
+        let payload = compress(&mut compressor, data);
+        let options = DecompressorOptions {
+            format: Format::Raw,
+            size_limit: Some(5),
+            ..DecompressorOptions::default()
+        };
+        // Into one room, and split, with the limit in the middle of a call's room or at its end.
+        for (fragment_size, room) in [(payload.len(), 64), (1, 1), (2, 3), (3, 5)] {
+            let mut decompressor = MessageDecompressor::new(options, messages).unwrap();
+            let mut output = [0xaa; 64];
+            let progress = decompressor
+                .decompress_message([&earlier[..]], &mut output)
+                .unwrap();
+            assert!(progress.finished, "{progress:?}");
+            assert_eq!(&output[..progress.written_size], b"Hi");
+            output = [0xaa; 64];
+            let fragments: alloc::vec::Vec<&[u8]> = payload.chunks(fragment_size).collect();
+            let mut reported_size = 0;
+            let error = loop {
+                let room = &mut output[reported_size..reported_size + room];
+                match decompressor.decompress_message(&fragments, room) {
+                    Ok(progress) => reported_size += progress.written_size,
+                    Err(error) => break error,
+                }
+            };
+            let case = (fragment_size, room);
+            assert_eq!(error, DecompressError::SizeLimit, "{case:?}");
+            let inner = &decompressor.decompressor;
+            assert_eq!(
+                inner.total_written_size() - inner.limit_start,
+                5,
+                "{case:?}"
+            );
+            assert_eq!(&output[..5], &data[..5], "{case:?}");
+            assert!(output[5..].iter().all(|&byte| byte == 0xaa), "{case:?}");
+        }
+    }
 
     /// `tests/messages.rs` checks this too, from outside the crate, where coverage doesn't count
     /// the inlined accessor.
