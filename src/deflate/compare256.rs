@@ -36,8 +36,10 @@ pub fn compare256_quick_slice(src0: &[u8], src1: &[u8]) -> usize {
     let src1 = src1.first_chunk::<256>().unwrap();
 
     // `neon::compare256` only returns after comparing 64 bytes, so check the first 16 here.
-    let a = u128::from_ne_bytes(*src0.first_chunk().unwrap());
-    let b = u128::from_ne_bytes(*src1.first_chunk().unwrap());
+    // Little-endian, so the lowest set bit of the difference is in the first differing byte on
+    // either byte order.
+    let a = u128::from_le_bytes(*src0.first_chunk().unwrap());
+    let b = u128::from_le_bytes(*src1.first_chunk().unwrap());
 
     let diff = a ^ b;
     if diff != 0 {
@@ -107,6 +109,20 @@ fn every_level_matches_generic() {
             assert_eq!(compare256_quick_slice(&a, &longer), position);
         }
     });
+}
+
+/// The first 16 bytes, which `compare256_quick_slice` checks itself on aarch64, and a byte after
+/// them. Quick enough for Miri, which is how the big-endian targets run it.
+#[test]
+fn quick_slice_finds_the_first_difference() {
+    let a: [u8; 300] = core::array::from_fn(|index| (index * 31) as u8);
+    for position in [0, 1, 7, 8, 15, 16, 255] {
+        let mut b = a;
+        b[position] ^= 0x80;
+        b[position + 1] ^= 0x80;
+        assert_eq!(compare256_quick_slice(&a, &b), position, "{position}");
+    }
+    assert_eq!(compare256_quick_slice(&a, &a), 256);
 }
 
 pub fn compare256_rle_slice(byte: u8, src: &[u8]) -> usize {
