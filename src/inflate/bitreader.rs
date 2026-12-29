@@ -112,7 +112,9 @@ impl<'a> BitReader<'a> {
         if self.ptr == self.end {
             return Err(ReturnCode::Ok);
         }
+        // SAFETY: `ptr` is before `end`, checked above, so it points to a byte of the slice.
         let byte = unsafe { *self.ptr };
+        // SAFETY: as above, so one past it is at most `end`.
         self.ptr = unsafe { self.ptr.add(1) };
 
         self.bit_buffer |= (byte as u64) << self.bits_used;
@@ -125,7 +127,7 @@ impl<'a> BitReader<'a> {
     /// Copy enough bytes from the BitReader's underlying slice to fill the internal
     /// bit buffer with 7 bytes of data.
     ///
-    /// Safety:
+    /// # Safety
     ///
     /// `self.ptr` must point to at least 8 readable bytes, as indicated by `bytes_remaining()`
     pub unsafe fn refill(&mut self) {
@@ -185,6 +187,7 @@ impl std::io::Read for BitReader<'_> {
         // the reader contains
         unsafe { core::ptr::copy_nonoverlapping(self.ptr, buf.as_mut_ptr(), number_of_bytes) }
 
+        // SAFETY: `number_of_bytes` is at most `bytes_remaining()`, so the result is at most `end`.
         self.ptr = unsafe { self.ptr.add(number_of_bytes) };
         Ok(number_of_bytes)
     }

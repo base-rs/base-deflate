@@ -96,11 +96,14 @@ pub fn deflate_stored(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockS
         stream.state.bit_writer.sent_bits_add(len << 3);
 
         if left > 0 {
+            let left = Ord::min(left, len);
+            let src = &stream.state.window.filled()[stream.state.block_start as usize..];
             // SAFETY: `len` is effectively `min(stream.avail_in, stream.avail_out)`, so any reads
             // of `len` won't go out of bounds on `next_out`. `left` is calculated from indices of
             // the window, so `left` reads of the window won't go out of bounds.
-            let left = Ord::min(left, len);
-            let src = &stream.state.window.filled()[stream.state.block_start as usize..];
+            // (`deflate` starts the algorithm with an empty pending buffer, so `flush_pending`
+            // above wrote only the header, and `next_out` still has room for `len` bytes. It
+            // points into the caller's output, which does not overlap the window.)
             unsafe { core::ptr::copy_nonoverlapping(src.as_ptr(), stream.next_out, left) };
 
             stream.next_out = stream.next_out.wrapping_add(left);
@@ -134,9 +137,9 @@ pub fn deflate_stored(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockS
             /* supplant the previous history */
             state.matches = 2; /* clear hash */
 
+            let src = stream.next_in.wrapping_sub(state.w_size);
             // SAFETY: we've advanced the next_in pointer at minimum w_size bytes
             // read_buf_direct_copy(), so we are able to backtrack that number of bytes.
-            let src = stream.next_in.wrapping_sub(state.w_size);
             unsafe { state.window.copy_and_initialize(0..state.w_size, src) };
 
             state.strstart = state.w_size;
@@ -161,10 +164,10 @@ pub fn deflate_stored(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockS
                 state.insert = Ord::min(state.insert, state.strstart);
             }
 
-            // SAFETY: we've advanced the next_in pointer at least `used` bytes
-            // read_buf_direct_copy(), so we are able to backtrack that number of bytes.
             let src = stream.next_in.wrapping_sub(used as usize);
             let dst = state.strstart..state.strstart + used as usize;
+            // SAFETY: we've advanced the next_in pointer at least `used` bytes
+            // read_buf_direct_copy(), so we are able to backtrack that number of bytes.
             unsafe { state.window.copy_and_initialize(dst, src) };
 
             state.strstart += used as usize;
@@ -277,19 +280,24 @@ fn read_buf_direct_copy(stream: &mut DeflateStream, size: usize) -> usize {
     if stream.state.wrap == 2 {
         // we likely cannot fuse the crc32 and the copy here because the input can be changed by
         // a concurrent thread. Therefore it cannot be converted into a slice!
+        // SAFETY: see above; the input and the output are distinct slices of the caller.
         unsafe { core::ptr::copy_nonoverlapping(stream.next_in, output, len) }
 
+        // SAFETY: the copy above initialized these `len` bytes of the output.
         let data = unsafe { core::slice::from_raw_parts(output, len) };
         stream.state.crc_fold.fold(data, 0);
     } else if stream.state.wrap == 1 {
         // we cannot fuse the adler and the copy in our case, because adler32 takes a slice.
         // Another process is allowed to concurrently modify stream.next_in, so we cannot turn it
         // into a rust slice (violates its safety requirements)
+        // SAFETY: see above; the input and the output are distinct slices of the caller.
         unsafe { core::ptr::copy_nonoverlapping(stream.next_in, output, len) }
 
+        // SAFETY: the copy above initialized these `len` bytes of the output.
         let data = unsafe { core::slice::from_raw_parts(output, len) };
         stream.adler = crate::adler32::adler32(stream.adler as u32, data) as _;
     } else {
+        // SAFETY: see above; the input and the output are distinct slices of the caller.
         unsafe { core::ptr::copy_nonoverlapping(stream.next_in, output, len) }
     }
 

@@ -156,6 +156,7 @@ mod test {
 
     fn crc32_words(data: &[u8], start: u32) -> u32 {
         // Get a word-aligned sub-slice of the input data
+        // SAFETY: every bit pattern of a `usize` is valid, so its bytes can be read as one.
         let (prefix, words, suffix) = unsafe { data.align_to::<usize>() };
         let crc = !start;
         let crc = crc32_naive_inner(prefix, crc);

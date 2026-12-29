@@ -171,6 +171,8 @@ fn longest_match_help<const SLOW: bool>(
         /// The two pointers must be valid for reads of N bytes.
         #[inline(always)]
         unsafe fn memcmp_n_ptr<const N: usize>(src0: *const u8, src1: *const u8) -> bool {
+            // SAFETY: the caller guarantees both pointers are valid for reads of N bytes, and
+            // `[u8; N]` needs no alignment.
             unsafe {
                 let src0_cmp = core::ptr::read(src0 as *const [u8; N]);
                 let src1_cmp = core::ptr::read(src1 as *const [u8; N]);
@@ -192,11 +194,14 @@ fn longest_match_help<const SLOW: bool>(
         ) -> bool {
             let be = mbase_end.wrapping_add(cur_match as usize);
             let bs = mbase_start.wrapping_add(cur_match as usize);
+            // SAFETY: the caller guarantees that `be`, `bs`, `scan_start` and `scan_end` are valid
+            // for reads of N bytes.
             unsafe { memcmp_n_ptr::<N>(be, scan_end) && memcmp_n_ptr::<N>(bs, scan_start) }
         }
 
         // first, do a quick check on the start and end bytes. Go to the next item in the chain if
         // these bytes don't match.
+        let mut len = 0;
         // SAFETY: we read up to 8 bytes in this block.
         // Note that scan_start >= mbase_start and scan_end >= mbase_end.
         // the surrounding loop breaks before cur_match gets past strstart, which is bounded by
@@ -209,7 +214,6 @@ fn longest_match_help<const SLOW: bool>(
         // - >= 8: scan_end is bounded by `258 - (4 + 2 + 1)`, so an 8-byte read is in-bounds
         // - >= 4: scan_end is bounded by `258 - (2 + 1)`, so a 4-byte read is in-bounds
         // - >= 2: scan_end is bounded by `258 - 1`, so a 2-byte read is in-bounds
-        let mut len = 0;
         unsafe {
             if best_len < core::mem::size_of::<u64>() {
                 let scan_val = u64::from_ne_bytes(

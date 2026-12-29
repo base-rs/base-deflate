@@ -29,6 +29,10 @@ const Z_BATCH_MIN: usize = 800;
 /// polynomial multiplication.
 ///
 /// Based on the ARMCRC32 code path in stock zlib.
+///
+/// # Safety
+///
+/// The CPU must support the `crc` target feature.
 #[target_feature(enable = "crc")]
 pub unsafe fn crc32_acle_aarch64(crc: u32, buf: &[u8]) -> u32 {
     let mut crc = !crc;
@@ -86,20 +90,26 @@ pub unsafe fn crc32_acle_aarch64(crc: u32, buf: &[u8]) -> u32 {
     !crc
 }
 
+/// # Safety
+///
+/// The CPU must support the `crc` target feature.
 #[inline]
 #[target_feature(enable = "crc")]
 unsafe fn remainder(mut c: u32, mut buf: &[u8]) -> u32 {
     if let [b0, b1, b2, b3, rest @ ..] = buf {
+        // SAFETY: the caller guarantees the crc target feature.
         c = unsafe { __crc32w(c, u32::from_le_bytes([*b0, *b1, *b2, *b3])) };
         buf = rest;
     }
 
     if let [b0, b1, rest @ ..] = buf {
+        // SAFETY: the caller guarantees the crc target feature.
         c = unsafe { __crc32h(c, u16::from_le_bytes([*b0, *b1])) };
         buf = rest;
     }
 
     if let [b0, rest @ ..] = buf {
+        // SAFETY: the caller guarantees the crc target feature.
         c = unsafe { __crc32b(c, *b0) };
         buf = rest;
     }
@@ -125,9 +135,15 @@ mod asm {
     /// CRC32 single round checksum for bytes (8 bits).
     ///
     /// [Arm's documentation](https://developer.arm.com/architectures/instruction-sets/intrinsics/__crc32b)
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support the `crc` target feature.
     #[target_feature(enable = "crc")]
     #[cfg_attr(target_arch = "arm", target_feature(enable = "v8"))]
     pub unsafe fn __crc32b(mut crc: u32, data: u8) -> u32 {
+        // SAFETY: `crc32b` only reads and writes the given registers, and the caller
+        // guarantees the crc target feature.
         unsafe {
             core::arch::asm!(
                 "crc32b {crc:w}, {crc:w}, {data:w}",
@@ -142,9 +158,15 @@ mod asm {
     /// CRC32 single round checksum for half words (16 bits).
     ///
     /// [Arm's documentation](https://developer.arm.com/architectures/instruction-sets/intrinsics/__crc32h)
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support the `crc` target feature.
     #[target_feature(enable = "crc")]
     #[cfg_attr(target_arch = "arm", target_feature(enable = "v8"))]
     pub unsafe fn __crc32h(mut crc: u32, data: u16) -> u32 {
+        // SAFETY: `crc32h` only reads and writes the given registers, and the caller
+        // guarantees the crc target feature.
         unsafe {
             core::arch::asm!(
                 "crc32h {crc:w}, {crc:w}, {data:w}",
@@ -159,9 +181,15 @@ mod asm {
     /// CRC32 single round checksum for words (32 bits).
     ///
     /// [Arm's documentation](https://developer.arm.com/architectures/instruction-sets/intrinsics/__crc32w)
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support the `crc` target feature.
     #[target_feature(enable = "crc")]
     #[cfg_attr(target_arch = "arm", target_feature(enable = "v8"))]
     pub unsafe fn __crc32w(mut crc: u32, data: u32) -> u32 {
+        // SAFETY: `crc32w` only reads and writes the given registers, and the caller
+        // guarantees the crc target feature.
         unsafe {
             core::arch::asm!(
                 "crc32w {crc:w}, {crc:w}, {data:w}",
@@ -177,8 +205,14 @@ mod asm {
     ///
     /// [Arm's documentation](https://developer.arm.com/architectures/instruction-sets/intrinsics/__crc32d)
     #[cfg(target_arch = "aarch64")]
+    ///
+    /// # Safety
+    ///
+    /// The CPU must support the `crc` target feature.
     #[target_feature(enable = "crc")]
     pub unsafe fn __crc32d(mut crc: u32, data: u64) -> u32 {
+        // SAFETY: `crc32x` only reads and writes the given registers, and the caller
+        // guarantees the crc target feature.
         unsafe {
             core::arch::asm!(
                 "crc32x {crc:w}, {crc:w}, {data:x}",
@@ -201,6 +235,8 @@ mod tests {
             let mut h = crc32fast::Hasher::new_with_initial(start);
             h.update(&v);
 
+            // SAFETY: this test assumes the CPU supports the crc target feature, which every
+            // ARMv8.1-A CPU does; unlike the tests below, it does not check `is_enabled_crc()`.
             let a = unsafe { crc32_acle_aarch64(start, &v) };
             let b = h.finalize();
 
@@ -214,6 +250,7 @@ mod tests {
             return;
         }
 
+        // SAFETY: `is_enabled_crc()` checked the crc target feature at run time.
         unsafe {
             assert_eq!(__crc32b(0, 0), 0);
             assert_eq!(__crc32b(0, 255), 755167117);
@@ -226,6 +263,7 @@ mod tests {
             return;
         }
 
+        // SAFETY: `is_enabled_crc()` checked the crc target feature at run time.
         unsafe {
             assert_eq!(__crc32h(0, 0), 0);
             assert_eq!(__crc32h(0, 16384), 1994146192);
@@ -238,6 +276,7 @@ mod tests {
             return;
         }
 
+        // SAFETY: `is_enabled_crc()` checked the crc target feature at run time.
         unsafe {
             assert_eq!(__crc32w(0, 0), 0);
             assert_eq!(__crc32w(0, 4294967295), 3736805603);
@@ -251,6 +290,7 @@ mod tests {
             return;
         }
 
+        // SAFETY: `is_enabled_crc()` checked the crc target feature at run time.
         unsafe {
             assert_eq!(__crc32d(0, 0), 0);
             assert_eq!(__crc32d(0, 18446744073709551615), 1147535477);

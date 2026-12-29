@@ -711,6 +711,8 @@ impl State<'_> {
                             break 'top Mode::Match;
                         }
                     }
+                    // SAFETY: `mode` starts as `Mode::Len`, which the caller and the check after the
+                    // fast path above ensure, and the arms above only move to each other.
                     _ => unsafe { core::hint::unreachable_unchecked() },
                 }
             }
@@ -1569,7 +1571,9 @@ unsafe fn inflate_fast_help(state: &mut State, start: usize) {
 /// # Safety
 ///
 /// `state.bit_reader` must have at least 15 bytes available to read, as
-/// indicated by `state.bit_reader.bytes_remaining() >= 15`
+/// indicated by `state.bit_reader.bytes_remaining() >= 15`, and must not
+/// contain a whole byte in the bit buffer. The CPU must support the `avx2`,
+/// `bmi1` and `bmi2` target features.
 #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
 #[target_feature(enable = "avx2")]
 #[target_feature(enable = "bmi2")]
@@ -1582,7 +1586,8 @@ unsafe fn inflate_fast_help_avx2(state: &mut State, start: usize) {
 /// # Safety
 ///
 /// `state.bit_reader` must have at least 15 bytes available to read, as
-/// indicated by `state.bit_reader.bytes_remaining() >= 15`
+/// indicated by `state.bit_reader.bytes_remaining() >= 15`, and must not
+/// contain a whole byte in the bit buffer.
 unsafe fn inflate_fast_help_vanilla(state: &mut State, start: usize) {
     // SAFETY: `bytes_remaining` checked by our caller
     unsafe { inflate_fast_help_impl::<{ CpuFeatures::NONE }>(state, start) };
@@ -1591,7 +1596,8 @@ unsafe fn inflate_fast_help_vanilla(state: &mut State, start: usize) {
 /// # Safety
 ///
 /// `state.bit_reader` must have at least 15 bytes available to read, as
-/// indicated by `state.bit_reader.bytes_remaining() >= 15`
+/// indicated by `state.bit_reader.bytes_remaining() >= 15`, and must not
+/// contain a whole byte in the bit buffer.
 #[inline(always)]
 unsafe fn inflate_fast_help_impl<const FEATURES: usize>(state: &mut State, _start: usize) {
     let mut bit_reader = BitReader::new(&[]);
@@ -1988,6 +1994,8 @@ pub(crate) unsafe fn inflate(stream: &mut InflateStream, flush: InflateFlush) ->
 
     state.flush = flush;
 
+    // SAFETY: the caller guarantees `stream.next_in` is valid for reading `stream.avail_in`
+    // bytes. The reader uses them only during this call: the next call replaces the slice first.
     unsafe {
         state
             .bit_reader

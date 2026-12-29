@@ -16,6 +16,10 @@ include = ["src/**", "tests/**", "design/**", "Cargo.toml", "readme.md", "licens
 unsafe_op_in_unsafe_fn = "deny"
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)", "cfg(zlib_debug)"] }
 
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+missing_safety_doc = "deny"
+
 [features]
 default = ["std"]
 # Detects CPU features at run time; without it, only those enabled at compile time are used.

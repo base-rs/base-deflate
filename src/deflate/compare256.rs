@@ -51,26 +51,32 @@ fn compare256(src0: &[u8; 256], src1: &[u8; 256]) -> usize {
     #[cfg(feature = "avx512")]
     #[cfg(target_arch = "x86_64")]
     if cfg!(target_feature = "avx512vl") && cfg!(target_feature = "avx512bw") {
+        // SAFETY: the avx512vl and avx512bw target features are enabled at compile time.
         return unsafe { avx512::compare256(src0, src1) };
     }
 
     #[cfg(target_arch = "x86_64")]
     if crate::cpu_features::is_enabled_avx2_and_bmi2() {
+        // SAFETY: `is_enabled_avx2_and_bmi2()` checked the avx2, bmi1 and bmi2 target features.
         return unsafe { avx2::compare256(src0, src1) };
     }
 
     #[cfg(target_arch = "aarch64")]
     if crate::cpu_features::is_enabled_neon() {
+        // SAFETY: `is_enabled_neon()` checked the neon target feature.
         return unsafe { neon::compare256(src0, src1) };
     }
 
     #[cfg(all(target_arch = "loongarch64", feature = "lsx"))]
     if crate::cpu_features::is_enabled_lsx() {
+        // SAFETY: `is_enabled_lsx()` checked the lsx target feature at run time.
         return unsafe { lsx::compare256(src0, src1) };
     }
 
     #[cfg(all(target_arch = "powerpc64", feature = "altivec"))]
     if crate::cpu_features::is_enabled_power9_vector() {
+        // SAFETY: `is_enabled_power9_vector()` checked the power9-vector target feature at run
+        // time.
         return unsafe { power9::compare256(src0, src1) };
     }
 
@@ -179,6 +185,8 @@ mod neon {
         let mut len = 0;
 
         for (a, b) in src0.zip(src1) {
+            // SAFETY: `a` and `b` are 64-byte chunks, which `vld4q_u8` reads without alignment
+            // requirements, and the caller guarantees the neon target feature.
             unsafe {
                 // Load 4 vectors *deinterleaved* from the two slices
                 // e.g. the first vector contains the 0, 4, 8, ... bytes of the input, the
@@ -257,6 +265,7 @@ mod neon {
             for i in 0..str1.len() {
                 str2[i] = 0;
 
+                // SAFETY: `is_enabled_neon()` checked the neon target feature.
                 let match_len = unsafe { compare256(&str1, &str2) };
                 assert_eq!(match_len, i);
 
@@ -274,7 +283,7 @@ mod avx2 {
 
     /// # Safety
     ///
-    /// Behavior is undefined if the `avx` target feature is not enabled
+    /// Behavior is undefined if the `avx2`, `bmi1` and `bmi2` target features are not enabled
     #[target_feature(enable = "avx2")]
     #[target_feature(enable = "bmi2")]
     #[target_feature(enable = "bmi1")]
@@ -284,6 +293,8 @@ mod avx2 {
 
         let mut len = 0;
 
+        // SAFETY: each chunk has 32 bytes, which `_mm256_loadu_si256` reads without alignment
+        // requirements, and the caller guarantees the avx2 target feature.
         unsafe {
             for (chunk0, chunk1) in src0.zip(src1) {
                 let ymm_src0 = _mm256_loadu_si256(chunk0.as_ptr() as *const __m256i);
@@ -317,6 +328,7 @@ mod avx2 {
             for i in 0..str1.len() {
                 str2[i] = 0;
 
+                // SAFETY: `is_enabled_avx2_and_bmi2()` checked the target features at run time.
                 let match_len = unsafe { compare256(&str1, &str2) };
                 assert_eq!(match_len, i);
 
@@ -335,7 +347,7 @@ mod avx512 {
 
     /// # Safety
     ///
-    /// Behavior is undefined if the `avx` target feature is not enabled
+    /// Behavior is undefined if the `avx512vl` and `avx512bw` target features are not enabled
     #[target_feature(enable = "avx512vl")]
     #[target_feature(enable = "avx512bw")]
     pub unsafe fn compare256(src0: &[u8; 256], src1: &[u8; 256]) -> usize {
@@ -344,6 +356,9 @@ mod avx512 {
         // This requires us to overlap on the last round, giving a small penalty
         // on matches of 192+ bytes (Still faster than AVX2 though).
 
+        // SAFETY: the loads read 16 bytes at offset 0 and 64 bytes at offsets 16, 80, 144 and
+        // 192 of the 256-byte arrays, without alignment requirements, and the caller guarantees
+        // the avx512vl and avx512bw target features.
         unsafe {
             // 16 bytes
             let xmm_src0_0 = _mm_loadu_si128(src0.as_ptr().cast());
@@ -404,6 +419,7 @@ mod avx512 {
             for i in 0..str1.len() {
                 str2[i] = 0;
 
+                // SAFETY: the avx512vl and avx512bw target features are enabled at compile time.
                 let match_len = unsafe { compare256(&str1, &str2) };
                 assert_eq!(match_len, i);
 
@@ -424,6 +440,8 @@ mod lsx {
 
         let mut len = 0;
 
+        // SAFETY: each chunk has 16 bytes, which `lsx_vld` reads without alignment requirements,
+        // and this function's target feature enables lsx.
         unsafe {
             for (chunk0, chunk1) in src0.zip(src1) {
                 let a = lsx_vld::<0>(chunk0.as_ptr() as *const i8);
@@ -457,6 +475,7 @@ mod lsx {
             for i in 0..str1.len() {
                 str2[i] = 0;
 
+                // SAFETY: `is_enabled_lsx()` checked the lsx target feature at run time.
                 let match_len = unsafe { compare256(&str1, &str2) };
                 assert_eq!(match_len, i);
 
@@ -478,6 +497,9 @@ mod power9 {
 
         let mut len = 0;
 
+        // SAFETY: each chunk has 16 bytes, which `vec_xl` reads without alignment requirements,
+        // and this function's target feature enables power9-vector. The transmute is between
+        // two 16-byte vector types for which every bit pattern is valid.
         unsafe {
             for (chunk0, chunk1) in src0.zip(src1) {
                 // AltiVec requires aligned loads and will silently round down
@@ -513,6 +535,7 @@ mod power9 {
             for i in 0..str1.len() {
                 str2[i] = 0;
 
+                // SAFETY: `is_enabled_power9_vector()` checked the target feature at run time.
                 let match_len = unsafe { compare256(&str1, &str2) };
                 assert_eq!(match_len, i);
 
@@ -534,8 +557,10 @@ mod wasm32 {
         let mut len = 0;
 
         for (chunk0, chunk1) in src0.zip(src1) {
-            // SAFETY: these are valid pointers to slice data.
+            // SAFETY: these are valid pointers to slice data, 16 bytes each, and `v128_load` reads
+            // without alignment requirements.
             let v128_src0 = unsafe { v128_load(chunk0.as_ptr() as *const v128) };
+            // SAFETY: as above.
             let v128_src1 = unsafe { v128_load(chunk1.as_ptr() as *const v128) };
 
             let v128_cmp = u8x16_eq(v128_src0, v128_src1);
@@ -561,6 +586,7 @@ mod wasm32 {
             for i in 0..str1.len() {
                 str2[i] = 0;
 
+                // SAFETY: `is_enabled_simd128()` checked the simd128 target feature.
                 let match_len = unsafe { compare256(&str1, &str2) };
                 assert_eq!(match_len, i);
 

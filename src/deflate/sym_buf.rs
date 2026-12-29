@@ -76,8 +76,14 @@ impl<'a> SymBuf<'a> {
         self.filled += 3;
     }
 
+    /// # Safety
+    ///
+    /// `ptr` and `lit_bufsize` must satisfy the requirements of
+    /// [`core::slice::from_raw_parts_mut`] for `'a`.
     pub(crate) unsafe fn from_raw_parts(ptr: *mut [u8; 3], lit_bufsize: usize) -> Self {
         Self {
+            // SAFETY: the caller guarantees the requirements for `lit_bufsize` values of
+            // `[u8; 3]`, which are `3 * lit_bufsize` bytes.
             buf: unsafe { WeakSliceMut::from_raw_parts_mut(ptr.cast(), 3 * lit_bufsize) },
             filled: 0,
         }

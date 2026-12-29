@@ -22,7 +22,7 @@ pub fn slide_hash(state: &mut crate::deflate::State) {
 fn slide_hash_chain(table: &mut [u16], wsize: u16) {
     #[cfg(target_arch = "x86_64")]
     if crate::cpu_features::is_enabled_avx2_and_bmi2() {
-        // SAFETY: the avx2 and bmi2 target feature are enabled.
+        // SAFETY: `is_enabled_avx2_and_bmi2()` checked the avx2, bmi1 and bmi2 target features.
         return unsafe { avx2::slide_hash_chain(table, wsize) };
     }
 
@@ -58,7 +58,7 @@ mod rust {
 mod avx2 {
     /// # Safety
     ///
-    /// Behavior is undefined if the `avx2` target feature is not enabled
+    /// Behavior is undefined if the `avx2`, `bmi1` and `bmi2` target features are not enabled
     #[target_feature(enable = "avx2")]
     #[target_feature(enable = "bmi2")]
     #[target_feature(enable = "bmi1")]
@@ -118,6 +118,7 @@ mod tests {
         if crate::cpu_features::is_enabled_avx2_and_bmi2() {
             let mut input = INPUT;
 
+            // SAFETY: `is_enabled_avx2_and_bmi2()` checked the target features at run time.
             unsafe { avx2::slide_hash_chain(&mut input, WSIZE) };
 
             assert_eq!(input, OUTPUT);
@@ -130,6 +131,7 @@ mod tests {
         if crate::cpu_features::is_enabled_simd128() {
             let mut input = INPUT;
 
+            // SAFETY: `is_enabled_simd128()` checked the target feature.
             unsafe { wasm::slide_hash_chain(&mut input, WSIZE) };
 
             assert_eq!(input, OUTPUT);

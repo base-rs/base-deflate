@@ -40,9 +40,15 @@ const DOT3V: __m256i = __m256i_literal([
 const ZERO: __m256i = __m256i_literal([0u8; 32]);
 
 /// 32 bit horizontal sum, adapted from Agner Fog's vector library.
+///
+/// # Safety
+///
+/// The CPU must support the `avx2` target feature.
 #[target_feature(enable = "avx2")]
 unsafe fn hsum256(x: __m256i) -> u32 {
     #[allow(unused_unsafe)] // because target features 1.1
+    // SAFETY: the intrinsics only operate on registers, and the caller guarantees the avx2 target
+    // feature.
     unsafe {
         let sum1 = _mm_add_epi32(_mm256_extracti128_si256(x, 1), _mm256_castsi256_si128(x));
         let sum2 = _mm_add_epi32(sum1, _mm_unpackhi_epi64(sum1, sum1));
@@ -51,6 +57,9 @@ unsafe fn hsum256(x: __m256i) -> u32 {
     }
 }
 
+/// # Safety
+///
+/// The CPU must support the `avx2` target feature.
 #[target_feature(enable = "avx2")]
 unsafe fn partial_hsum256(x: __m256i) -> u32 {
     const PERM_VEC: __m256i = __m256i_literal([
@@ -65,6 +74,8 @@ unsafe fn partial_hsum256(x: __m256i) -> u32 {
     ]);
 
     #[allow(unused_unsafe)] // because target features 1.1
+    // SAFETY: the intrinsics only operate on registers, and the caller guarantees the avx2 target
+    // feature.
     unsafe {
         let non_zero = _mm256_permutevar8x32_epi32(x, PERM_VEC);
         let non_zero_sse = _mm256_castsi256_si128(non_zero);
@@ -76,10 +87,14 @@ unsafe fn partial_hsum256(x: __m256i) -> u32 {
 
 pub fn adler32_avx2(adler: u32, src: &[u8]) -> u32 {
     assert!(crate::cpu_features::is_enabled_avx2_and_bmi2());
-    // SAFETY: the assertion above ensures this code is not executed unless the CPU has AVX2.
+    // SAFETY: the assertion above ensures this code is not executed unless the CPU has AVX2, BMI1
+    // and BMI2.
     unsafe { adler32_avx2_help(adler, src) }
 }
 
+/// # Safety
+///
+/// The CPU must support the `avx2`, `bmi1` and `bmi2` target features.
 #[target_feature(enable = "avx2")]
 #[target_feature(enable = "bmi2")]
 #[target_feature(enable = "bmi1")]
@@ -107,6 +122,7 @@ unsafe fn adler32_avx2_help(adler: u32, src: &[u8]) -> u32 {
 
     // use largest step possible (without causing overflow)
     for chunk in middle.chunks(NMAX as usize / 32) {
+        // SAFETY: the caller guarantees the avx2 target feature.
         (adler0, adler1) = unsafe { helper_32_bytes(adler0, adler1, chunk) };
     }
 
@@ -123,8 +139,13 @@ unsafe fn adler32_avx2_help(adler: u32, src: &[u8]) -> u32 {
     adler0 | (adler1 << 16)
 }
 
+/// # Safety
+///
+/// The CPU must support the `avx2` target feature.
 #[target_feature(enable = "avx2")]
 unsafe fn helper_32_bytes(mut adler0: u32, mut adler1: u32, src: &[__m256i]) -> (u32, u32) {
+    // SAFETY: the intrinsics only operate on registers, and the caller guarantees the avx2 target
+    // feature.
     unsafe {
         let mut vs1 = _mm256_zextsi128_si256(_mm_cvtsi32_si128(adler0 as i32));
         let mut vs2 = _mm256_zextsi128_si256(_mm_cvtsi32_si128(adler1 as i32));

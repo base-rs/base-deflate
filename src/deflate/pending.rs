@@ -90,7 +90,12 @@ impl<'a> Pending<'a> {
         self.pending += buf.len();
     }
 
+    /// # Safety
+    ///
+    /// `ptr` and `len` must satisfy the requirements of [`core::slice::from_raw_parts_mut`] for
+    /// `'a`.
     pub(crate) unsafe fn from_raw_parts(ptr: *mut MaybeUninit<u8>, len: usize) -> Self {
+        // SAFETY: the caller guarantees the requirements.
         let buf = unsafe { WeakSliceMut::from_raw_parts_mut(ptr, len) };
 
         Self {

@@ -83,11 +83,14 @@ impl Crc32Fold {
         crate::cfg_select! {
             target_arch = "x86_64" => {
                 if crate::cpu_features::is_enabled_pclmulqdq() {
+                    // SAFETY: `is_enabled_pclmulqdq()` checked the pclmulqdq and sse4.1 target
+                    // features at run time, and sse2 is part of x86_64.
                     return unsafe { self.fold.fold(src, _start) };
                 }
             }
             target_arch = "aarch64" => {
                 if crate::cpu_features::is_enabled_crc() {
+                    // SAFETY: `is_enabled_crc()` checked the crc target feature at run time.
                     self.value = unsafe { self::acle::crc32_acle_aarch64(self.value, src) };
                     return;
                 }
@@ -110,6 +113,8 @@ impl Crc32Fold {
     pub fn fold_copy(&mut self, dst: &mut [u8], src: &[u8]) {
         #[cfg(target_arch = "x86_64")]
         if crate::cpu_features::is_enabled_pclmulqdq() {
+            // SAFETY: `is_enabled_pclmulqdq()` checked the pclmulqdq and sse4.1 target features
+            // at run time, and sse2 is part of x86_64.
             return unsafe { self.fold.fold_copy(dst, src) };
         }
 
@@ -120,6 +125,8 @@ impl Crc32Fold {
     pub fn finish(self) -> u32 {
         #[cfg(target_arch = "x86_64")]
         if crate::cpu_features::is_enabled_pclmulqdq() {
+            // SAFETY: `is_enabled_pclmulqdq()` checked the pclmulqdq and sse4.1 target features
+            // at run time, and sse2 is part of x86_64.
             return unsafe { self.fold.finish() };
         }
 

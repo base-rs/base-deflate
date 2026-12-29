@@ -40,10 +40,16 @@ impl<'a, T> WeakSliceMut<'a, T> {
     }
 
     pub(crate) fn as_slice(&self) -> &'a [T] {
+        // SAFETY: the constructor's caller guarantees that `ptr` and `len` satisfy the
+        // requirements of `core::slice::from_raw_parts_mut`, which include those of
+        // `from_raw_parts`, for `'a`.
         unsafe { core::slice::from_raw_parts(self.ptr, self.len) }
     }
 
     pub(crate) fn as_mut_slice(&mut self) -> &mut [T] {
+        // SAFETY: the constructor's caller guarantees that `ptr` and `len` satisfy the
+        // requirements of `core::slice::from_raw_parts_mut` for `'a`, and `&mut self` makes this
+        // the only access through this value.
         unsafe { core::slice::from_raw_parts_mut(self.ptr, self.len) }
     }
 

@@ -183,7 +183,8 @@ impl<'a> Writer<'a> {
             // at the end, making it always safe to perform an (unaligned) Chunk read anywhere in
             // the window slice.
             //
-            // The calling function checks for CPU features requirements for C.
+            // The check above leaves room for the chunked writes at `next_out`, and the chunk
+            // copies are plain unaligned reads and writes, which need no target features.
             unsafe {
                 let src = window.as_ptr();
                 Self::copy_chunk_unchecked::<N>(
@@ -338,12 +339,14 @@ impl<'a> Writer<'a> {
 
         // SAFETY: We checked above that length != 0, so there is at least one chunk remaining.
         let chunk = unsafe { load_chunk::<N>(src) };
+        // SAFETY: as above, the caller ensured that `dst` has room for at least one chunk.
         unsafe { store_chunk::<N>(dst, chunk) };
 
         // SAFETY: src and dest haven't been modified yet, and we checked above that
         // length != 0, so adding one chunk (N bytes) to both src and dst will result in
         // a pointer in (or just at the end of) each of the underlying buffers.
         src = unsafe { src.add(N) };
+        // SAFETY: as above.
         dst = unsafe { dst.add(N) };
 
         while src < end {
@@ -352,12 +355,14 @@ impl<'a> Writer<'a> {
             // end. Note that, if length is not a multiple of N, we will copy up to N-1 bytes
             // past end.
             let chunk = unsafe { load_chunk::<N>(src) };
+            // SAFETY: as above, for the writes to dst.
             unsafe { store_chunk::<N>(dst, chunk) };
 
             // SAFETY: Because src is currently < end, we have at least one more chunk available
             // to copy, so there is room to advance the pointers by N within both the src and
             // dst bufs.
             src = unsafe { src.add(N) };
+            // SAFETY: as above.
             dst = unsafe { dst.add(N) };
         }
     }
@@ -392,6 +397,8 @@ impl fmt::Debug for Writer<'_> {
 }
 
 fn slice_to_uninit(slice: &[u8]) -> &[MaybeUninit<u8>] {
+    // SAFETY: `MaybeUninit<u8>` has the layout of `u8`, and the shared reference allows no writes,
+    // so no uninitialized bytes can be stored through it.
     unsafe { &*(slice as *const [u8] as *const [MaybeUninit<u8>]) }
 }
 
@@ -409,6 +416,8 @@ mod test {
     fn test_copy_match(offset_from_end: usize, length: usize) {
         let mut buf = test_array();
         let mut writer = Writer {
+            // SAFETY: `buf` is a local array of `buf.len()` elements, used only through the
+            // writer until the writer's last use.
             buf: unsafe { WeakSliceMut::from_raw_parts_mut(buf.as_mut_ptr(), buf.len()) },
             filled: M,
         };
@@ -420,7 +429,10 @@ mod test {
             naive[M + i] = naive[M - offset_from_end + i];
         }
 
+        // SAFETY: `test_array` initializes every element, and the writer writes only bytes it
+        // copied from the array.
         let buf = unsafe { core::mem::transmute::<[MaybeUninit<u8>; 128], [u8; N]>(buf) };
+        // SAFETY: `test_array` initializes every element, and the loop above copies among them.
         let naive = unsafe { core::mem::transmute::<[MaybeUninit<u8>; 128], [u8; N]>(naive) };
         assert_eq!(
             buf[M..][..length],
@@ -438,6 +450,8 @@ mod test {
             ($func:expr) => {
                 let mut buf = test_array();
                 let mut writer = Writer {
+                    // SAFETY: `buf` is a local array of `buf.len()` elements, used only through
+                    // the writer.
                     buf: unsafe { WeakSliceMut::from_raw_parts_mut(buf.as_mut_ptr(), buf.len()) },
                     filled: M,
                 };
@@ -498,12 +512,15 @@ mod test {
     fn copy_match_insufficient_space_for_simd() {
         let mut buf = [1, 2, 3, 0xAA, 0xAA].map(MaybeUninit::new);
         let mut writer = Writer {
+            // SAFETY: `buf` is a local array of `buf.len()` elements, used only through the
+            // writer until the writer's last use.
             buf: unsafe { WeakSliceMut::from_raw_parts_mut(buf.as_mut_ptr(), buf.len()) },
             filled: 3,
         };
 
         writer.copy_match(3, 2);
 
+        // SAFETY: every element was initialized, and the writer copied only among them.
         assert_eq!(buf.map(|e| unsafe { e.assume_init() }), [1, 2, 3, 1, 2]);
     }
 }

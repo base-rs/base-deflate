@@ -21,8 +21,13 @@ pub struct Window<'a> {
 }
 
 impl<'a> Window<'a> {
+    /// # Safety
+    ///
+    /// `ptr` and `2 << window_bits` bytes must satisfy the requirements of
+    /// [`core::slice::from_raw_parts_mut`] for `'a`.
     pub unsafe fn from_raw_parts(ptr: *mut u8, window_bits: usize) -> Self {
         let len = (1 << window_bits) * 2;
+        // SAFETY: `len` is `2 << window_bits`, and the caller guarantees the requirements.
         let buf = unsafe { WeakSliceMut::from_raw_parts_mut(ptr, len) };
 
         Self { buf, window_bits }
@@ -51,6 +56,8 @@ impl<'a> Window<'a> {
         let (start, end) = (range.start, range.end);
 
         let dst = self.buf.as_mut_slice()[range].as_mut_ptr();
+        // SAFETY: the caller guarantees that `src` is valid for `end - start` bytes, and the
+        // indexing above checked that `dst` is too. `src` is the caller's input, not the window.
         unsafe { core::ptr::copy_nonoverlapping(src, dst, end - start) };
     }
 }

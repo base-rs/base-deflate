@@ -34,7 +34,8 @@ const DOT2V: __m512i = __m512i_literal({
 pub fn adler32_avx512(adler: u32, src: &[u8]) -> u32 {
     assert!(cfg!(target_feature = "avx512bw"));
     assert!(cfg!(target_feature = "avx512vnni"));
-    // SAFETY: the assertion above ensures this code is not executed unless the CPU has avx512.
+    // SAFETY: the assertions above ensure this code is not compiled unless the avx512bw and
+    // avx512vnni target features are enabled.
     unsafe { adler32_avx512_vnni(adler, src) }
 }
 
@@ -50,6 +51,10 @@ pub(super) fn adler32_avx512_vnni(mut adler: u32, mut src: &[u8]) -> u32 {
     adler1 = (adler >> 16) & 0xffff;
     adler0 = adler & 0xffff;
 
+    // SAFETY: each 64-byte load is from a `src` with at least 64 bytes (`k` is at most
+    // `src.len()`) or, in the unrolled loop, 128 bytes, without alignment requirements, and this
+    // function's target features cover the intrinsics, including those of `partial_hsum` and
+    // `_mm512_reduce_add_epu32`, which need avx512f, implied by avx512bw.
     unsafe {
         'rem_peel: loop {
             if src.len() < 32 {
@@ -146,6 +151,7 @@ mod test {
 
     #[test]
     fn empty_input() {
+        // SAFETY: the avx512bw and avx512vnni target features are enabled at compile time.
         let avx512 = unsafe { adler32_avx512(0, &[]) };
         let rust = crate::adler32::generic::adler32_rust(0, &[]);
 
@@ -157,6 +163,7 @@ mod test {
         let input = &[
             1u8, 39, 76, 148, 0, 58, 0, 14, 255, 59, 1, 229, 1, 83, 5, 84, 207, 152, 188,
         ];
+        // SAFETY: the avx512bw and avx512vnni target features are enabled at compile time.
         let avx512 = unsafe { adler32_avx512(0, input) };
         let rust = crate::adler32::generic::adler32_rust(0, input);
 
@@ -166,6 +173,7 @@ mod test {
     #[test]
     fn one_chunk() {
         let input: [u8; 85] = core::array::from_fn(|i| i as u8);
+        // SAFETY: the avx512bw and avx512vnni target features are enabled at compile time.
         let avx512 = unsafe { adler32_avx512(0, &input) };
         let rust = crate::adler32::generic::adler32_rust(0, &input);
 
@@ -180,6 +188,7 @@ mod test {
             0, 0, 0, 0, 0, 0, 0, 0, 0,
         ];
         let start = 0;
+        // SAFETY: the avx512bw and avx512vnni target features are enabled at compile time.
         let avx512 = unsafe { adler32_avx512(start, &v) };
         let rust = crate::adler32::generic::adler32_rust(start, &v);
 
@@ -188,6 +197,7 @@ mod test {
 
     quickcheck::quickcheck! {
         fn adler32_avx512_is_adler32_rust(v: Vec<u8>, start: u32) -> bool {
+            // SAFETY: the avx512bw and avx512vnni target features are enabled at compile time.
             let avx512 = unsafe { adler32_avx512(start, &v) };
             let rust = crate::adler32::generic::adler32_rust(start, &v);
 
@@ -211,6 +221,7 @@ mod test {
         // SIMD algorithm is sensitive to alignment;
         for i in 0..16 {
             for start in [crate::ADLER32_INITIAL_VALUE as u32, 42] {
+                // SAFETY: the avx512bw and avx512vnni target features are enabled at compile time.
                 let avx512 = unsafe { adler32_avx512(start, &INPUT[i..]) };
                 let rust = crate::adler32::generic::adler32_rust(start, &INPUT[i..]);
 
@@ -224,6 +235,7 @@ mod test {
     fn large_input() {
         const DEFAULT: &[u8] = include_bytes!("../deflate/test-data/paper-100k.pdf");
 
+        // SAFETY: the avx512bw and avx512vnni target features are enabled at compile time.
         let avx512 = unsafe { adler32_avx512(42, DEFAULT) };
         let rust = crate::adler32::generic::adler32_rust(42, DEFAULT);
 

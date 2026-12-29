@@ -37,10 +37,15 @@ impl<'a> Window<'a> {
         self.buf.into_raw_parts()
     }
 
+    /// # Safety
+    ///
+    /// `ptr` and `len` must satisfy the requirements of [`core::slice::from_raw_parts_mut`] for
+    /// `'a`, and `len` must be at least `size + Self::padding()`.
     pub(crate) unsafe fn from_padded_raw_parts(ptr: *mut u8, len: usize, size: usize) -> Self {
         debug_assert!(size + Self::padding() <= len);
 
         Self {
+            // SAFETY: the caller guarantees the requirements.
             buf: unsafe { WeakSliceMut::from_raw_parts_mut(ptr, len) },
             size,
             have: 0,
@@ -193,6 +198,7 @@ impl<'a> Window<'a> {
         let ptr = alloc.allocate_zeroed_buffer(len)?;
 
         Some(Self {
+            // SAFETY: the allocation above holds `len` zeroed bytes, and only this window uses it.
             buf: unsafe { WeakSliceMut::from_raw_parts_mut(ptr.as_ptr(), len) },
             size: 1 << window_bits,
             have: 0,
@@ -229,6 +235,8 @@ mod test {
         let (ptr, len) = window.into_raw_parts();
         assert_eq!(ptr.cast_const(), start);
         assert!(len >= size); // >= because the impl is allowed to add padding to the internal buffer
+        // SAFETY: `alloc_window` allocated the buffer with `allocate_zeroed_buffer(buffer_size)`,
+        // and the window is no longer used.
         unsafe { crate::allocate::Allocator.deallocate(ptr, buffer_size) }
     }
 
@@ -254,6 +262,8 @@ mod test {
 
         assert_eq!(checksum, 6946835);
 
+        // SAFETY: `alloc_window` allocated the buffer with `allocate_zeroed_buffer` for its
+        // length, and the window is not used afterwards.
         unsafe {
             crate::allocate::Allocator.deallocate(
                 window.buf.as_mut_slice().as_mut_ptr(),
@@ -284,6 +294,8 @@ mod test {
 
         assert_eq!(checksum, 1769481);
 
+        // SAFETY: `alloc_window` allocated the buffer with `allocate_zeroed_buffer` for its
+        // length, and the window is not used afterwards.
         unsafe {
             crate::allocate::Allocator.deallocate(
                 window.buf.as_mut_slice().as_mut_ptr(),
@@ -308,6 +320,8 @@ mod test {
 
         assert_eq!(checksum, 10813485);
 
+        // SAFETY: `alloc_window` allocated the buffer with `allocate_zeroed_buffer` for its
+        // length, and the window is not used afterwards.
         unsafe {
             crate::allocate::Allocator
                 .deallocate(window.buf.as_mut_slice().as_mut_ptr(), window.buf.len())

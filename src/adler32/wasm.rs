@@ -104,6 +104,7 @@ fn reduce_add_blocks<'a>(a: &mut u32, b: &mut u32, chunk: &'a [u8]) -> &'a [u8] 
         // dereference 16-byte pointers to high and low bytes. The underlying data is Copy and is
         // properly initialized.
         let v_lo = unsafe { block_ptr.read_unaligned() };
+        // SAFETY: as above, for the second 16 bytes.
         let v_hi = unsafe { block_ptr.add(1).read_unaligned() };
 
         p_v = u32x4_add(p_v, a_v);
@@ -146,6 +147,7 @@ fn u32x4_extadd_quarters_u8x16(a: v128) -> v128 {
 
 #[inline(always)]
 fn reduce_add(v: v128) -> u32 {
+    // SAFETY: `v128` and `[u32; 4]` have the same size, and every bit pattern is valid for both.
     let arr: [u32; 4] = unsafe { core::mem::transmute(v) };
     let mut sum = 0u32;
     for val in arr {
