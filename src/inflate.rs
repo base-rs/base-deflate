@@ -228,7 +228,9 @@ pub(crate) struct State<'a> {
     bit_reader: BitReader<'a>,
 
     writer: Writer<'a>,
-    total: usize,
+    /// The output written since the stream began, in 64 bits on every target, since a stream may
+    /// go on past 4 GiB, as a WebSocket connection with context takeover does.
+    total: u64,
 
     /// length of a block to copy
     length: usize,
@@ -1073,7 +1075,7 @@ impl State<'_> {
                         if self.wrap != 0 {
                             need_bits!(self, 32);
 
-                            self.total = self.total.wrapping_add(self.writer.len());
+                            self.total = self.total.wrapping_add(self.writer.len() as u64);
 
                             if self.gzip_flags != 0 {
                                 self.crc_fold.fold(self.writer.filled(), self.checksum);
@@ -1938,6 +1940,14 @@ pub(crate) fn reset(stream: &mut InflateStream) {
     reset_keep(stream)
 }
 
+/// Sets the count of the output written, as if the stream had written that much, so that tests can
+/// read past 4 GiB without writing it.
+#[cfg(test)]
+pub(crate) fn set_output_size(stream: &mut InflateStream, size: u64) {
+    stream.state.total = size;
+    stream.total_out = size;
+}
+
 /// Starts a new stream, keeping the window, so that the new stream can refer to the old one's
 /// output.
 pub(crate) fn reset_keep(stream: &mut InflateStream) {
@@ -1996,8 +2006,8 @@ pub(crate) unsafe fn inflate(stream: &mut InflateStream, flush: InflateFlush) ->
     let out_written = state.out_available - (state.writer.capacity() - state.writer.len());
 
     stream.total_in = stream.total_in.wrapping_add(in_read as u64);
-    state.total = state.total.wrapping_add(out_written);
-    stream.total_out = state.total as _;
+    state.total = state.total.wrapping_add(out_written as u64);
+    stream.total_out = state.total;
 
     stream.avail_in = state.bit_reader.bytes_remaining() as u32;
     stream.next_in = state.bit_reader.as_ptr() as *mut u8;

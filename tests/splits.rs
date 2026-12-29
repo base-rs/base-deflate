@@ -29,7 +29,8 @@ enum Outcome {
         /// room for a message, and 0 for a stream.
         unreported_size_limit: usize,
     },
-    /// Output that passed `OUTPUT_SIZE_LIMIT`, so far.
+    /// Output that passed the read's output limit, `OUTPUT_SIZE_LIMIT` unless it says otherwise, so
+    /// far.
     Large(Vec<u8>),
 }
 
@@ -107,6 +108,7 @@ fn read_message(
     decompressor: &mut MessageDecompressor,
     fragments: &[&[u8]],
     rooms: &mut Rooms,
+    output_size_limit: usize,
 ) -> Outcome {
     let mut output = Vec::new();
     loop {
@@ -121,7 +123,7 @@ fn read_message(
                 }
                 // An unfinished call has filled its room.
                 assert_eq!(progress.written_size, room);
-                if output.len() > OUTPUT_SIZE_LIMIT {
+                if output.len() > output_size_limit {
                     return Outcome::Large(output);
                 }
             }
@@ -437,19 +439,32 @@ fn check_message(
     (payload, output_size): (&[u8], usize),
     random: &mut Random,
 ) {
-    let read = |options: DecompressorOptions, fragments: &[&[u8]], rooms: &[usize]| {
+    let read_limited = |options: DecompressorOptions,
+                        fragments: &[&[u8]],
+                        rooms: &[usize],
+                        output_size_limit: usize| {
         let mut decompressor = MessageDecompressor::new(options, messages).unwrap();
         if let Some(before) = before {
-            let outcome = read_message(&mut decompressor, &[before], &mut Rooms::new(&[1 << 16]));
+            let mut rooms = Rooms::new(&[1 << 16]);
+            let outcome = read_message(&mut decompressor, &[before], &mut rooms, OUTPUT_SIZE_LIMIT);
             assert!(matches!(outcome, Outcome::Finished(_)), "{outcome:?}");
         }
-        read_message(&mut decompressor, fragments, &mut Rooms::new(rooms))
+        read_message(
+            &mut decompressor,
+            fragments,
+            &mut Rooms::new(rooms),
+            output_size_limit,
+        )
+    };
+    let read = |options: DecompressorOptions, fragments: &[&[u8]], rooms: &[usize]| {
+        read_limited(options, fragments, rooms, OUTPUT_SIZE_LIMIT)
     };
     let unlimited = read(options, &[payload], &[1 << 16]);
     // The size limit is a message's, and the earlier message is read under it too.
     let before_size = before.map_or(0, |before| {
         let mut decompressor = MessageDecompressor::new(options, messages).unwrap();
-        match read_message(&mut decompressor, &[before], &mut Rooms::new(&[1 << 16])) {
+        let mut rooms = Rooms::new(&[1 << 16]);
+        match read_message(&mut decompressor, &[before], &mut rooms, OUTPUT_SIZE_LIMIT) {
             Outcome::Finished(output) => output.len(),
             outcome => panic!("{outcome:?}"),
         }
@@ -466,9 +481,15 @@ fn check_message(
         let mut whole = read(options, &[payload], &[1 << 16]);
         // A failing call reports nothing of what it wrote, so after an error the input is read
         // again into rooms of a byte, which leave at most a byte unreported, to say where the
-        // error came.
-        if let Outcome::Error { .. } = whole {
-            let fine = read(options, &[payload], &[1]);
+        // error came: as far as the failing call could have written, and no further.
+        if let Outcome::Error {
+            output,
+            unreported_size_limit,
+            ..
+        } = &whole
+        {
+            let output_size_limit = output.len() + unreported_size_limit;
+            let fine = read_limited(options, &[payload], &[1], output_size_limit);
             assert!(whole.agrees(&fine), "whole {whole:x?}\nfine {fine:x?}");
             whole = fine;
         }

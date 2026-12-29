@@ -55,8 +55,9 @@ jobs:
         timeout-minutes: 5
       # The test binaries, which cargo builds under `target/`, run under the emulator, and the
       # doctests, which rustdoc builds in a temporary directory, run natively, since SDE stops them.
-      # Cargo gives its runner both, so the runner tells them apart by where the binary is, and
-      # stops the job on any other binary rather than guess. Bake runs the doctests without
+      # Cargo gives its runner both, and bake's own launcher, which runs natively too, so the runner
+      # tells them apart by where the binary is, and stops the job on any other binary rather than
+      # guess. Bake runs the doctests without
       # coverage, so they count for nothing in the gate either way.
       #
       # With one malloc arena: glibc maps a new arena for each thread that allocates, and SDE's Pin
@@ -71,9 +72,10 @@ jobs:
           cat > "$RUNNER_TEMP/sde-runner" <<EOF
           #!/bin/sh
           case "\$1" in
+            target/debug/base-deflate-bake | "$GITHUB_WORKSPACE"/target/debug/base-deflate-bake) exec "\$@" ;;
             "$GITHUB_WORKSPACE"/target/*) exec env MALLOC_ARENA_MAX=1 "$SDE_PATH/sde64" -future -- "\$@" ;;
             "${TMPDIR:-/tmp}"/rustdoctest*) exec "\$@" ;;
-            *) echo "sde-runner: neither a test binary nor a doctest: \$1" >&2; exit 1 ;;
+            *) echo "sde-runner: not a test binary, a doctest or bake's launcher: \$1" >&2; exit 1 ;;
           esac
           EOF
           chmod +x "$RUNNER_TEMP/sde-runner"

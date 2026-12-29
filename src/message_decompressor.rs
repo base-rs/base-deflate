@@ -381,6 +381,64 @@ mod test {
         }
     }
 
+    /// A message's size limit holds after 4 GiB of a connection's output, on 32-bit targets too,
+    /// where the engine once counted in a `usize` that wrapped.
+    #[test]
+    fn size_limits_hold_past_4_gib() {
+        let messages = Messages {
+            end: MessageEnd::SyncFlush(Tail::Omit),
+            context_takeover: true,
+        };
+        let compressor_options = CompressorOptions {
+            format: Format::Raw,
+            ..CompressorOptions::default()
+        };
+        let mut compressor = MessageCompressor::new(compressor_options, messages).unwrap();
+        let mut compress = |data: &[u8]| {
+            let mut payload = vec![0; compressor.bound(data.len())];
+            let size = compressor.compress_message([data], &mut payload).unwrap();
+            payload.truncate(size);
+            payload
+        };
+        let payloads = [
+            compress(b"Hi"),
+            compress(b"Hello"),
+            compress(b"Hello, hello"),
+        ];
+        let options = DecompressorOptions {
+            format: Format::Raw,
+            size_limit: Some(5),
+            ..DecompressorOptions::default()
+        };
+        let mut decompressor = MessageDecompressor::new(options, messages).unwrap();
+        // Reads a message into rooms of 3 bytes.
+        let read = |decompressor: &mut MessageDecompressor, payload: &[u8]| {
+            let mut output = vec![0; 64];
+            let mut reported_size = 0;
+            loop {
+                let room = &mut output[reported_size..reported_size + 3];
+                let progress = decompressor.decompress_message([payload], room)?;
+                reported_size += progress.written_size;
+                if progress.finished {
+                    output.truncate(reported_size);
+                    return Ok(output);
+                }
+            }
+        };
+        assert_eq!(read(&mut decompressor, &payloads[0]), Ok(b"Hi".to_vec()));
+        // As if the connection had written 4 GiB, less a byte, before the next message.
+        let start_size = (1u64 << 32) - 1;
+        decompressor.decompressor.set_written_size(start_size);
+        assert_eq!(read(&mut decompressor, &payloads[1]), Ok(b"Hello".to_vec()));
+        assert_eq!(
+            read(&mut decompressor, &payloads[2]),
+            Err(DecompressError::SizeLimit)
+        );
+        let inner = &decompressor.decompressor;
+        assert_eq!(inner.total_written_size() - inner.limit_start, 5);
+        assert_eq!(inner.limit_start, start_size + 5);
+    }
+
     /// `tests/messages.rs` checks this too, from outside the crate, where coverage doesn't count
     /// the inlined accessor.
     #[test]

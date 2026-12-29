@@ -175,15 +175,16 @@ fuzz_target!(|input: Input| {
     if let common::Outcome::Finished(output) | common::Outcome::Large(output) = &split {
         assert!(size_limit.is_none_or(|limit| output.len() as u64 <= limit));
     }
-    let read_whole = |rooms: &mut dyn Iterator<Item = usize>| {
+    let read_whole = |rooms: &mut dyn Iterator<Item = usize>, output_size_limit: usize| {
         let mut decompressor = MessageDecompressor::new(decompressor_options, messages).unwrap();
-        common::read_message(&mut decompressor, &[input.junk], rooms, JUNK_OUTPUT_SIZE_LIMIT + common::WHOLE_EXTRA_SIZE)
+        common::read_message(&mut decompressor, &[input.junk], rooms, output_size_limit)
     };
-    let mut whole = read_whole(&mut common::rooms(&[]));
+    let mut whole = read_whole(&mut common::rooms(&[]), JUNK_OUTPUT_SIZE_LIMIT + common::WHOLE_EXTRA_SIZE);
     // A failing call reports nothing of what it wrote, so after an error the input is read again
-    // into rooms of a byte, which leave at most a byte unreported, to say where the error came.
-    if let common::Outcome::Error { .. } = whole {
-        let fine = read_whole(&mut core::iter::repeat(1));
+    // into rooms of a byte, which leave at most a byte unreported, to say where the error came: as
+    // far as the failing call could have written, and no further.
+    if let common::Outcome::Error { output, unreported_size_limit, .. } = &whole {
+        let fine = read_whole(&mut core::iter::repeat(1), output.len() + unreported_size_limit);
         assert!(whole.agrees(&fine), "whole {whole:x?}\nfine {fine:x?}");
         whole = fine;
     }

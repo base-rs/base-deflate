@@ -163,9 +163,10 @@ impl Decompressor {
             // error doesn't depend on how much of that input this call has. The engine counts
             // what it writes even in a call that fails.
             if self.total_written_size() != written_size {
-                // The probe's byte was never output, so it is taken off the count, which the
-                // engine doesn't read again: after this, every call returns the error until a
-                // reset, which starts the count afresh.
+                // The probe's byte is never output, so it is taken off the stream's count. The
+                // engine's own count, which it copies into the stream's at the end of each call,
+                // still has it, but the engine is never called again until a reset, which zeroes
+                // both: from here every call returns this error first.
                 self.stream.total_out -= 1;
                 self.limit_passed = true;
                 return Err(DecompressError::SizeLimit);
@@ -194,6 +195,9 @@ impl Decompressor {
         self.stream.next_out = output.as_mut_ptr().cast();
         self.stream.avail_out = output_size as u32;
 
+        // The stream's count of the output may be a byte short of the engine's after the size limit
+        // was passed, which this call would undo; but then no call reaches here until a reset.
+        debug_assert!(!self.limit_passed);
         // SAFETY: `next_in` and `next_out` come from `input` and `output`, which have at least
         // `avail_in` and `avail_out` bytes.
         let code = unsafe { inflate::inflate(&mut self.stream, InflateFlush::NoFlush) };
@@ -259,5 +263,64 @@ impl Decompressor {
             ReturnCode::Ok => Ok(()),
             _ => Err(DecompressError::Dictionary),
         }
+    }
+}
+
+#[cfg(test)]
+impl Decompressor {
+    /// Sets the count of the output written, as if the decompressor had written that much, so that
+    /// tests can read past 4 GiB without writing it.
+    pub(crate) fn set_written_size(&mut self, size: u64) {
+        self.earlier_written_size = 0;
+        inflate::set_output_size(&mut self.stream, size);
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use crate::{
+        Compressor, CompressorOptions, DecompressError, Decompressor, DecompressorOptions, Flush,
+    };
+
+    /// A stream's count and size limit go on past 4 GiB, on 32-bit targets too, where the engine
+    /// once counted in a `usize` that wrapped.
+    #[test]
+    fn size_limits_hold_past_4_gib() {
+        let data = b"Hello, hello, hello";
+        let mut compressor = Compressor::new(CompressorOptions::default()).unwrap();
+        let mut compressed = [0; 64];
+        let progress = compressor
+            .compress(data, &mut compressed, Flush::Finish)
+            .unwrap();
+        let wrap_size = 1u64 << 32;
+        let mut decompressor = Decompressor::new(DecompressorOptions {
+            size_limit: Some(wrap_size + 1),
+            ..DecompressorOptions::default()
+        })
+        .unwrap();
+        let mut input = &compressed[..progress.written_size];
+        let mut output = [0xaa; 8];
+        let progress = decompressor.decompress(input, &mut output[..1]).unwrap();
+        input = &input[progress.read_size..];
+        // As if 4 GiB less two bytes had come after the first, which leaves room for two more.
+        decompressor.set_written_size(wrap_size - 1);
+        let mut reported_size = 1;
+        let error = loop {
+            let room = &mut output[reported_size..reported_size + 1];
+            match decompressor.decompress(input, room) {
+                Ok(progress) => {
+                    assert!(!progress.finished);
+                    input = &input[progress.read_size..];
+                    reported_size += progress.written_size;
+                }
+                Err(error) => break error,
+            }
+        };
+        // The call that writes the last byte the limit allows finds that more follows, and fails,
+        // reporting none of it; the output and the count have it.
+        assert_eq!(error, DecompressError::SizeLimit);
+        assert_eq!(reported_size, 2);
+        assert_eq!(&output[..4], b"Hel\xaa");
+        assert_eq!(decompressor.total_written_size(), wrap_size + 1);
     }
 }

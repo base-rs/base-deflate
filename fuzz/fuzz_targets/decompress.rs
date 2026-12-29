@@ -31,8 +31,8 @@ const SPLIT_OUTPUT_SIZE_LIMIT: usize = 1 << 16;
 
 /// Checks that zlib-ng, reading `data` into rooms of a byte, so that no distance reaches into a
 /// call's output, refuses a distance as too far back after `written_size` bytes, or reads all of
-/// `data` there, where the input ends in the distance's extra bits, which base-deflate needn't
-/// read to refuse it.
+/// `data` there and waits for more, where the input ends in the distance's extra bits, which
+/// base-deflate needn't read to refuse it.
 fn check_too_far_back(window_bits: i32, data: &[u8], written_size: usize) {
     let mut ng = common::NgInflater::new(window_bits);
     let mut rest = data;
@@ -48,7 +48,9 @@ fn check_too_far_back(window_bits: i32, data: &[u8], written_size: usize) {
                 assert_eq!(progress.message, "invalid distance too far back");
                 break;
             }
+            // zlib-ng reports a buffer error when it can go no further, here for want of input.
             _ => {
+                assert_eq!(progress.code, libz_sys::Z_BUF_ERROR, "{progress:?}");
                 assert!(rest.is_empty(), "zlib-ng stopped with input left: {progress:?}");
                 break;
             }
