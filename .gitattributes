@@ -1,0 +1,4 @@
+# Test data is compared byte for byte, with zlib-ng and with expected sizes, so a checkout must
+# not change its line endings, as Git does on Windows.
+tests/data/** -text
+fuzz/corpus/** -text

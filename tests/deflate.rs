@@ -980,25 +980,18 @@ fn issue_169() {
         assert_eq!((progress.read_size, progress.written_size), (2048, 0));
         assert!(progress.finished);
 
-        // The output fills with what was held back before the rest of the input is read. Not
-        // checked on Windows, where zlib-ng reads some of the input first, as upstream found:
-        // "libz-sys behavior is sligtly different on CI windows".
-        let first = compressor.compress(&INPUT[2048..], &mut output[..1053], Flush::Finish);
-        if !cfg!(windows) {
-            assert_eq!((first.read_size, first.written_size), (0, 1053));
-        }
-        assert!(!first.finished);
+        // The output fills with what was held back before the rest of the input is read.
+        let progress = compressor.compress(&INPUT[2048..], &mut output[..1053], Flush::Finish);
+        assert_eq!((progress.read_size, progress.written_size), (0, 1053));
+        assert!(!progress.finished);
 
-        let rest = &INPUT[2048 + first.read_size..];
-        let progress = compressor.compress(rest, &mut output[first.written_size..], Flush::Finish);
+        let progress = compressor.compress(&INPUT[2048..], &mut output[1053..], Flush::Finish);
+        assert_eq!((progress.read_size, progress.written_size), (67, 189));
         assert!(progress.finished);
         assert_eq!(compressor.total_read_size(), 2115);
-        if !cfg!(windows) {
-            assert_eq!((progress.read_size, progress.written_size), (67, 189));
-            assert_eq!(compressor.total_written_size(), 1242);
-        }
+        assert_eq!(compressor.total_written_size(), 1242);
 
-        output.truncate(compressor.total_written_size() as usize);
+        output.truncate(1242);
         output
     });
     assert_eq!(decompress(&compressed, Format::Raw, 15).unwrap(), INPUT);

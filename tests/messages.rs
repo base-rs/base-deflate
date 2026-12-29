@@ -1277,6 +1277,7 @@ impl Iterator for Growing {
 }
 
 #[test]
+#[cfg_attr(panic = "abort", ignore = "catches a panic")]
 fn pieces_that_grow_panic_and_the_next_message_starts_over() {
     let messages = Messages {
         end: OMIT,
