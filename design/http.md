@@ -165,6 +165,8 @@ A ratio limit, which Apache offers as `DeflateInflateRatioLimit` (200 by default
 
 The output goes straight into the body's chunk storage: in base-http, `spare_up_to` room on the `BufferList` the request's reader is given, then `filled` with `written_size`. A gzip body may be several members, one after another (RFC 1952 §2.2), and a gzip decompressor reads each as it comes; once the body ends, `finished` says whether its last stream ended, so a truncated body is an error rather than a short one. Bytes after the end of a zlib or raw stream, or after a gzip member that are not another member, return `DecompressError::InvalidData`.
 
+**Members and trailing data,** as the coordinator decided: `finished` is reported at the end of each gzip member, and that call reads nothing after it. Given more input, a gzip decompressor reads it as the next member when it starts with `0x1f`, gzip's first magic byte. Any other bytes after the end, in any format, return `InvalidData { reason: "trailing data after the end of the stream" }` without being read. So a body is complete when its input has run out and the last call said `finished`, which is what the loop below checks. A caller that reads every member, as RFC 1952 and `gzip -d` do, keeps feeding input, as the loop does. One that ignores whatever follows the first member, as Chromium does and zlib-ng's `inflate` leaves to its caller, stops at the first `finished` instead.
+
 ```rust
 use base_deflate::{
     Compressor, CompressorOptions, DecompressError, Decompressor, DecompressorOptions, Flush,
