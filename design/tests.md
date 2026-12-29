@@ -204,7 +204,7 @@ Tree Borrows' cost grows faster than the input in the compressor: compressing on
 
 ## Big-endian aarch64
 
-**A bug found.** `compare256_quick_slice`, which level 1 uses on aarch64, found the first differing byte of 16 with `u128::from_ne_bytes` and `trailing_zeros`, which is right only on little-endian. On big-endian aarch64 a difference in byte 0 counted as 15 equal bytes, so level 1 wrote streams that decompress to other data. It came from upstream's `4e727e6` (25 October 2026), after upstream had stopped running Miri for `aarch64_be` (`9e53713`, 29 May), and is still in zlib-rs's `main`. It reads the bytes as little-endian now, and `quick_slice_finds_the_first_difference` checks the first 16 bytes quickly enough for Miri, where the exhaustive `every_level_matches_generic` is too slow.
+**A bug found.** `compare256_quick_slice`, which level 1 uses on aarch64, found the first differing byte of 16 with `u128::from_ne_bytes` and `trailing_zeros`, which is right only on little-endian. On big-endian aarch64 a difference in byte 0 counted as 15 equal bytes, so level 1 wrote streams that decompress to other data. It came from upstream's `4e727e6` (25 October 2026), after upstream had stopped running Miri for `aarch64_be` (`9e53713`, 29 May), and is still in zlib-rs's `main` ([zlib-rs#660](https://github.com/trifectatechfoundation/zlib-rs/issues/660)). It reads the bytes as little-endian now, and `quick_slice_finds_the_first_difference` checks the first 16 bytes quickly enough for Miri, where the exhaustive `every_level_matches_generic` is too slow.
 
 **Wrong references.** The `architectures` CI job runs the whole suite for `aarch64_be-unknown-linux-gnu` under qemu. There two of the references are wrong, not base-deflate:
 
