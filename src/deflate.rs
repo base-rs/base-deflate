@@ -1712,6 +1712,8 @@ fn gen_codes(tree: &mut [Value], max_code: usize, bl_count: &[u16]) {
 
     trace!("\ngen_codes: max_code {max_code} ");
 
+    // `n` is also traced under `zlib_debug`.
+    #[allow(clippy::needless_range_loop)]
     for n in 0..=max_code {
         let len = tree[n].len();
         if len == 0 {
@@ -2610,6 +2612,7 @@ mod test {
                 let mut decompressor = crate::Decompressor::new(crate::DecompressorOptions {
                     format: crate::Format::Raw,
                     window_bits: 15,
+                    size_limit: None,
                 })
                 .unwrap();
                 let mut output = [0u8; 64];

@@ -394,6 +394,7 @@ fn dictionaries_given_out_of_turn_are_refused() {
     let zlib = DecompressorOptions {
         format: Format::Zlib,
         window_bits: 15,
+        size_limit: None,
     };
     let mut decompressor = Decompressor::new(zlib).unwrap();
     let mut ng = NgDecompressor::new(Format::Zlib, 15).unwrap();
