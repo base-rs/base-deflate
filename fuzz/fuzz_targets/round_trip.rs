@@ -1,3 +1,6 @@
+// Released under the MIT License.
+// Copyright, 2026, by Samuel Williams.
+
 //! Compresses arbitrary data in arbitrary pieces with arbitrary flushes and output sizes, then
 //! decompresses it in arbitrary pieces, with base-deflate and with zlib-ng.
 

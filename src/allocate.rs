@@ -80,10 +80,8 @@ mod tests {
 
         let pointer = Allocator.allocate_zeroed_buffer(65).unwrap();
         // SAFETY: the buffer was allocated above, for 65 zeroed bytes.
-        assert_eq!(
-            unsafe { core::slice::from_raw_parts(pointer.as_ptr(), 65) },
-            [0; 65]
-        );
+        let bytes = unsafe { core::slice::from_raw_parts(pointer.as_ptr(), 65) };
+        assert_eq!(bytes, [0; 65]);
         // SAFETY: the buffer was allocated above, for 65 bytes.
         unsafe { Allocator.deallocate(pointer.as_ptr(), 65) };
     }

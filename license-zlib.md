@@ -73,6 +73,7 @@ The license above applies to these files, which come from `zlib`:
 - `src/crc32.rs`
 - `src/crc32/acle.rs`
 - `src/crc32/braid.rs`
+- `src/crc32/combine.rs`
 - `src/crc32/loongarch.rs`
 - `src/crc32/pclmulqdq.rs`
 - `src/crc32/vpclmulqdq.rs`

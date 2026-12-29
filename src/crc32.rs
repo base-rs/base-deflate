@@ -20,6 +20,8 @@ use crate::CRC32_INITIAL_VALUE;
 #[cfg(target_arch = "aarch64")]
 pub(crate) mod acle;
 mod braid;
+#[cfg(any(target_arch = "aarch64", target_arch = "loongarch64", test))]
+mod combine;
 #[cfg(target_arch = "loongarch64")]
 mod loongarch;
 #[cfg(target_arch = "x86_64")]

@@ -1,3 +1,6 @@
+// Released under the MIT License.
+// Copyright, 2026, by Samuel Williams.
+
 #![allow(dead_code)]
 //! Options and chunking chosen by the fuzzer.
 

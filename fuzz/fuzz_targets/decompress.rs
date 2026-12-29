@@ -1,3 +1,6 @@
+// Released under the MIT License.
+// Copyright, 2026, by Samuel Williams.
+
 //! Decompresses arbitrary input in arbitrary pieces, and checks every call against zlib-ng's,
 //! made with the same pieces.
 
