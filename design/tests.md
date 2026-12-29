@@ -218,7 +218,7 @@ cargo +nightly-2026-12-01 fuzz run round_trip -- -max_total_time=3600
 |---|---|
 | `test` | Formatting, clippy, the interface documentation and its examples, then every test under Intel's Software Development Emulator with `-future`, a CPU model with every x86-64 feature, with the coverage gate of 100% of source regions. |
 | `platforms` | clippy and the tests on macOS and Windows. |
-| `architectures` | clippy and the tests for aarch64 natively, and for i686, s390x, powerpc64le, powerpc64, loongarch64 and big-endian aarch64 under qemu, and for wasm32-wasip1 with SIMD under wasmtime. |
+| `architectures` | clippy and the tests for aarch64 and i686 natively, for s390x, powerpc64le, powerpc64, loongarch64 and big-endian aarch64 under qemu, and for wasm32-wasip1 with SIMD under wasmtime. |
 | `miri` | The unit tests, again with every x86-64 SIMD feature enabled at compile time, and the integration tests below, under Stacked Borrows and Tree Borrows. |
 | `fuzz` | Each fuzz target for 30 seconds. |
 | `minimum-rust`, `license`, `releases` | The declared Rust version builds; the licence files and headers; the release notes aren't edited by hand. |
