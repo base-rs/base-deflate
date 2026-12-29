@@ -49,13 +49,14 @@ jobs:
       # v7.0. By using this action, you agree to the terms of Intel's SDE license, which is included in the extracted binary.
       - uses: petarpetrovt/setup-sde@88f87005bd9adf38850e3393f7cd7484f88c1859
         timeout-minutes: 5
-      # Without address randomization: with it, SDE's Pin sometimes maps memory where a test
-      # process then asks for it, and stops with "Non-fixed application mmap request overlapping
-      # with existing Pin mapping", in about one run in ten.
+      # With one malloc arena: glibc maps a new arena for each thread that allocates, and SDE's Pin
+      # sometimes holds the address glibc asks for, and stops the test process with "Non-fixed
+      # application mmap request overlapping with existing Pin mapping". Locally that stopped 9 of
+      # 15 runs of the unit tests, and none of 15 with one arena.
       - name: Run tests with every x86-64 feature and require complete source-region coverage
         timeout-minutes: 35
         run: |
-          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="setarch x86_64 --addr-no-randomize $SDE_PATH/sde64 -future --"
+          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="env MALLOC_ARENA_MAX=1 $SDE_PATH/sde64 -future --"
           cargo bake --locked test:coverage --all-targets true --all-features true
 
   platforms:
@@ -222,7 +223,8 @@ jobs:
         timeout-minutes: 25
         env:
           MIRIFLAGS: ${{ matrix.model.flags }}
-        run: cargo miri test --locked --all-features MIRI_INTEGRATION_TESTS
+        # Tests that are slow under Miri are ignored there (`design/tests.md`).
+        run: cargo miri test --locked --all-features --test '*'
 
   # Each fuzz target for a short while, so that they keep building and a regression shows early;
   # longer runs are local, as `design/tests.md` describes.

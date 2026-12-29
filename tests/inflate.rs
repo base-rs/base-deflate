@@ -874,6 +874,7 @@ fn decompress_in_pieces(
 
 /// The deflate data of a gzip member, cut short.
 #[test]
+#[cfg_attr(miri, ignore = "slow")]
 fn issue_109() {
     let input = &ISSUE_109[10..][..32758];
     let output = decompress_in_pieces(input, Format::Raw, 15, 8192);
@@ -1078,6 +1079,7 @@ fn blow_up_the_stack_2() {
 /// Upstream's `codes_used`, without `inflateCodesUsed`: each strategy's output, 16 bytes of input
 /// at a time.
 #[test]
+#[cfg_attr(miri, ignore = "slow")]
 fn codes_used() {
     let inputs = [
         &include_bytes!("data/compression-corpus/The fastest WASM zlib.md.gzip-0.gz")[..],
@@ -1375,6 +1377,7 @@ fn inflate_copy_after_half_input() {
 
 /// stable.rs's `inflate_new_valid_inputs`, for the formats and windows the options express.
 #[test]
+#[cfg_attr(miri, ignore = "slow")]
 fn inflate_new_valid_inputs() {
     let expected = input_text();
     for format in support::FORMATS {
@@ -1395,6 +1398,7 @@ fn inflate_new_valid_inputs() {
 
 /// A gzip decompressor with a 9-bit window refuses a stream that refers back further.
 #[test]
+#[cfg_attr(miri, ignore = "slow")]
 fn gzip_inflate_rejects_distance_beyond_configured_window() {
     let input = compressed_text(Format::Gzip, 15);
     let output = same_decompression(Format::Gzip, 9, |decompressor| {
@@ -1467,6 +1471,7 @@ fn streaming_one_byte_of_output() {
 /// lib.rs's test: with zlib's `INFLATE_STRICT`, this input is "invalid distance too far back"; it
 /// is off in both.
 #[test]
+#[cfg_attr(miri, ignore = "slow")]
 fn inflate_strict_is_off() {
     let source = [
         56, 203, 203, 203, 203, 203, 203, 131, 131, 131, 131, 131, 131, 131, 131, 131, 131, 131,

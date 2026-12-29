@@ -680,6 +680,7 @@ mod fuzz_based_tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "slow")]
     fn fill_window_out_of_bounds() {
         const INPUT: &[u8] = &[
             0x71, 0x71, 0x71, 0x71, 0x71, 0x6a, 0x71, 0x71, 0x71, 0x71, 0x71, 0x71, 0x71, 0x71,
@@ -894,6 +895,7 @@ mod fuzz_based_tests {
 
     // Found an arithmetic bug in `fill_window` with small windows.
     #[test]
+    #[cfg_attr(miri, ignore = "slow")]
     fn fill_window_bug() {
         let input = &[
             10, 1, 16, 0, 0, 0, 0, 0, 0, 0, 0, 4, 58, 5, 0, 0, 0, 8, 0, 8, 0, 0, 0, 5, 0, 0, 0, 0,
@@ -1129,6 +1131,7 @@ fn copy_uninitialized_window_section() {
 /// Upstream's test, without `deflateParams`: it compressed two bytes at level 0, then the rest at
 /// level 4; here each level compresses all of it, in pieces of two bytes.
 #[test]
+#[cfg_attr(miri, ignore = "slow")]
 fn crc32_hash_calc_uninitialized_memory() {
     let source = [
         96, 48, 113, 0, 25, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 71, 0, 0, 0, 0, 0, 0, 7,
@@ -1537,6 +1540,7 @@ fn zpipe(compressor: &mut dyn Compress, input: &[u8], chunk_size: usize) -> Vec<
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "slow")]
 fn deflate_chunked_input_all_levels() {
     let input: Vec<u8> = (0..4096).map(|x| x as u8).collect();
 

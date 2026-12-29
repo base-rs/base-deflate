@@ -4,6 +4,7 @@
 use base_deflate::*;
 
 #[test]
+#[cfg_attr(miri, ignore = "slow")]
 fn round_trips() {
     let body: Vec<u8> = (0..200_000u32)
         .flat_map(|i| format!("{{\"id\":{i}}}\n").into_bytes())
@@ -47,6 +48,7 @@ fn round_trips() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "slow")]
 fn small_output_chunks() {
     let body: Vec<u8> = (0..50_000u32)
         .flat_map(|i| format!("{i},").into_bytes())

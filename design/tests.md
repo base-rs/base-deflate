@@ -175,6 +175,16 @@ Each upstream test not ported, and why.
 | `raw_window_bits_0` | Window bits 0; `invalid_window_bits` checks that it is refused. |
 | `gzip_window_bits_0` | Window bits 0 and 32; the same. |
 
+## Miri
+
+CI runs under Miri, with Stacked Borrows and again with Tree Borrows:
+
+- the unit tests;
+- the unit tests again with every x86-64 SIMD feature enabled at compile time, so that the AVX2, AVX-512, PCLMULQDQ and VPCLMULQDQ paths, which Miri can't choose at run time, run too;
+- the integration tests, except those that call zlib-ng directly, which Miri can't run, those that allocate more than Miri can hold, and those marked `slow` or `too slow`.
+
+The tests marked `slow` or `too slow` are mostly the exhaustive ones, which run every level, every split of a message or every byte of a file, and whose code faster tests reach too. Besides those marked earlier, they are the ones Miri's own clock gave more than 100 seconds, eight tests at a time. Under Miri the rest of the integration tests take about two and a half minutes here, out of the 25 the CI step allows.
+
 ## Big-endian aarch64
 
 **A bug found.** `compare256_quick_slice`, which level 1 uses on aarch64, found the first differing byte of 16 with `u128::from_ne_bytes` and `trailing_zeros`, which is right only on little-endian. On big-endian aarch64 a difference in byte 0 counted as 15 equal bytes, so level 1 wrote streams that decompress to other data. It came from upstream's `4e727e6` (25 October 2026), after upstream had stopped running Miri for `aarch64_be` (`9e53713`, 29 May), and is still in zlib-rs's `main`. It reads the bytes as little-endian now, and `quick_slice_finds_the_first_difference` checks the first 16 bytes quickly enough for Miri, where the exhaustive `every_level_matches_generic` is too slow.

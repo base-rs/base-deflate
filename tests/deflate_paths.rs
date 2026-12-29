@@ -185,6 +185,7 @@ fn flushes_with_own_hash_table_round_trip() {
 /// One byte per call, each ended by a sync flush: after a flush, the compressor keeps the last
 /// two bytes to hash with the next input, and a single byte of lookahead hashes one of them.
 #[test]
+#[cfg_attr(miri, ignore = "slow")]
 fn single_bytes_after_sync_flushes_match_zlib_ng() {
     let input = b"abcabcabcabcabdabcabcabcabcabcabcabd";
     for level in 0..=9 {

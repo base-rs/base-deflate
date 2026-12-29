@@ -134,6 +134,7 @@ fn decompress_message(
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "slow")]
 fn round_trips_at_every_fragment_split() {
     let corpus = corpus();
     for (format, messages) in framings() {
@@ -174,6 +175,7 @@ fn round_trips_at_every_fragment_split() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "slow")]
 fn round_trips_at_every_output_split() {
     let corpus = corpus();
     for (format, messages) in framings() {
@@ -208,6 +210,7 @@ fn round_trips_at_every_output_split() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "slow")]
 fn messages_are_input_in_pieces() {
     let corpus = corpus();
     let messages = Messages {
@@ -280,6 +283,7 @@ fn an_empty_message_is_one_byte() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "slow")]
 fn context_takeover_refers_to_earlier_messages() {
     let message = b"The quick brown fox jumps over the lazy dog, again and again.";
     let sizes = |context_takeover| {
@@ -593,6 +597,7 @@ fn certificates_compress_as_rfc_8879_says() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "slow")]
 fn size_limits_stop_bombs() {
     // 32 MiB of zeros compresses to about 32 KiB.
     let bomb = vec![0u8; 32 << 20];
@@ -665,6 +670,7 @@ fn size_limits_stop_bombs() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "slow")]
 fn stream_size_limits_count_the_stream() {
     let data = random(5000, 11);
     let mut compressor = Compressor::new(CompressorOptions::default()).unwrap();
@@ -802,6 +808,7 @@ fn pieces_beyond_u32_are_compressed_whole() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "slow")]
 fn bound_holds_for_every_message() {
     // Each message is new incompressible data, so that context takeover finds nothing in earlier
     // ones, which is the case the bound has to cover.
@@ -850,6 +857,7 @@ fn bound_holds_for_every_message() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "slow")]
 fn too_small_output_changes_nothing() {
     let messages = Messages {
         end: OMIT,
@@ -878,6 +886,7 @@ fn too_small_output_changes_nothing() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "slow")]
 fn broken_messages_are_refused() {
     let corpus = corpus();
     let message = &corpus[2];
@@ -1059,6 +1068,7 @@ fn options_are_checked() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "slow")]
 fn reset_with_reuses_the_allocation() {
     let messages = Messages {
         end: OMIT,
