@@ -10,7 +10,7 @@ pub fn deflate_huff(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockSta
     loop {
         /* Make sure that we have a literal to write. */
         if stream.state.lookahead == 0 {
-            fill_window(stream);
+            fill_window::<0>(stream);
 
             if stream.state.lookahead == 0 {
                 match flush {
@@ -21,7 +21,7 @@ pub fn deflate_huff(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockSta
         }
 
         /* Output a literal byte */
-        let state = &mut stream.state;
+        let state = &mut *stream.state;
         let lc = state.window.filled()[state.strstart];
         let bflush = state.tally_lit(lc);
         state.lookahead -= 1;

@@ -61,7 +61,7 @@ pub fn deflate_stored(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockS
         // Make a dummy stored block in pending to get the header bytes,
         // including any pending bits. This also updates the debugging counts.
         last = flush == DeflateFlush::Finish && len == left + stream.avail_in as usize;
-        zng_tr_stored_block(stream.state, 0..0, last);
+        zng_tr_stored_block(&mut stream.state, 0..0, last);
 
         /* Replace the lengths in the dummy stored block with len. */
         stream.state.bit_writer.pending.rewind(4);
@@ -116,7 +116,7 @@ pub fn deflate_stored(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockS
     used -= stream.avail_in; /* number of input bytes directly copied */
 
     if used > 0 {
-        let state = &mut stream.state;
+        let state = &mut *stream.state;
         // If any input was used, then no unused input remains in the window, therefore s->block_start == s->strstart.
         if used as usize >= state.w_size {
             /* supplant the previous history */
@@ -180,7 +180,7 @@ pub fn deflate_stored(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockS
     let mut have = stream.state.window_size - stream.state.strstart;
     if stream.avail_in as usize > have && stream.state.block_start >= stream.state.w_size as isize {
         // slide the window down
-        let state = &mut stream.state;
+        let state = &mut *stream.state;
         state.block_start -= state.w_size as isize;
         state.strstart -= state.w_size;
 
@@ -206,7 +206,7 @@ pub fn deflate_stored(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockS
     if have > 0 {
         read_buf_window(stream, stream.state.strstart, have);
 
-        let state = &mut stream.state;
+        let state = &mut *stream.state;
         state.strstart += have;
         state.insert += Ord::min(have, state.w_size - state.insert);
     }
@@ -217,7 +217,7 @@ pub fn deflate_stored(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockS
     // room for the remaining input as a stored block in the pending buffer.
 
     // number of header bytes
-    let state = &mut stream.state;
+    let state = &mut *stream.state;
     let have = ((state.bit_writer.bits_valid + 42) >> 3) as usize;
 
     // maximum stored block length that will fit in pending:
@@ -282,7 +282,7 @@ fn read_buf_direct_copy(stream: &mut DeflateStream, size: usize) -> usize {
     }
 
     stream.next_in = stream.next_in.wrapping_add(len);
-    stream.total_in = stream.total_in.wrapping_add(len as crate::c_api::z_size);
+    stream.total_in = stream.total_in.wrapping_add(len as u64);
 
     stream.next_out = stream.next_out.wrapping_add(len as _);
     stream.avail_out = stream.avail_out.wrapping_sub(len as _);

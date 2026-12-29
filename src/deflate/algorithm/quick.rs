@@ -9,8 +9,8 @@ use crate::{
     DeflateFlush,
 };
 
-pub fn deflate_quick(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockState {
-    let mut state = &mut stream.state;
+pub fn deflate_quick<const B: u32>(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockState {
+    let mut state = &mut *stream.state;
 
     macro_rules! quick_end_block {
         ($last:expr) => {
@@ -23,7 +23,7 @@ pub fn deflate_quick(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockSt
                 flush_pending(stream);
                 #[allow(unused_assignments)]
                 {
-                    state = &mut stream.state;
+                    state = &mut *stream.state;
                 }
                 if stream.avail_out == 0 {
                     return match $last {
@@ -61,7 +61,7 @@ pub fn deflate_quick(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockSt
             >= state.pending_buf_size()
         {
             flush_pending(stream);
-            state = &mut stream.state;
+            state = &mut *stream.state;
             if stream.avail_out == 0 {
                 return if last
                     && stream.avail_in == 0
@@ -76,8 +76,8 @@ pub fn deflate_quick(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockSt
         }
 
         if state.lookahead < MIN_LOOKAHEAD {
-            fill_window(stream);
-            state = &mut stream.state;
+            fill_window::<B>(stream);
+            state = &mut *stream.state;
 
             if state.lookahead < MIN_LOOKAHEAD && matches!(flush, DeflateFlush::NoFlush) {
                 return BlockState::NeedMore;
@@ -104,7 +104,7 @@ pub fn deflate_quick(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockSt
                 let str_start = &state.window.filled()[state.strstart..];
                 first_four_bytes!(str_start, 0)
             };
-            let hash_head = StandardHashCalc::quick_insert_value(state, state.strstart, str_val);
+            let hash_head = StandardHashCalc::quick_insert_value::<B>(state, state.strstart, str_val);
             let dist = state.strstart as isize - hash_head as isize;
 
             if dist <= state.max_dist() as isize && dist > 0 {

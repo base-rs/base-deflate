@@ -32,9 +32,31 @@ pub fn run(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockState {
         _ if stream.state.level == 0 => deflate_stored(stream, flush),
         Strategy::HuffmanOnly => deflate_huff(stream, flush),
         Strategy::Rle => deflate_rle(stream, flush),
-        Strategy::Default | Strategy::Filtered | Strategy::Fixed => {
-            (CONFIGURATION_TABLE[stream.state.level as usize].func)(stream, flush)
-        }
+        Strategy::Default | Strategy::Filtered | Strategy::Fixed => dispatch(stream, flush),
+    }
+}
+
+/// Runs the level's algorithm with the hash instance for the table's size, chosen once per call:
+/// an instance compiled for each size from 12 to 16 bits, and one that reads the size at run time
+/// for 8 to 11.
+fn dispatch(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockState {
+    match stream.state.head.bits() {
+        12 => return run_with::<12>(stream, flush),
+        13 => return run_with::<13>(stream, flush),
+        14 => return run_with::<14>(stream, flush),
+        15 => return run_with::<15>(stream, flush),
+        16 => return run_with::<16>(stream, flush),
+        _ => {}
+    }
+    run_with::<0>(stream, flush)
+}
+
+fn run_with<const B: u32>(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockState {
+    match stream.state.level {
+        1 => quick::deflate_quick::<B>(stream, flush),
+        2 => fast::deflate_fast::<B>(stream, flush),
+        3..=6 => medium::deflate_medium::<B>(stream, flush),
+        _ => slow::deflate_slow::<B>(stream, flush),
     }
 }
 
@@ -69,14 +91,14 @@ impl Config {
 pub static CONFIGURATION_TABLE: [Config; 10] = {
     [
         Config::new(0, 0, 0, 0, stored::deflate_stored), // 0 /* store only */
-        Config::new(0, 0, 0, 0, quick::deflate_quick),   // 1
-        Config::new(4, 4, 8, 4, fast::deflate_fast),     // 2 /* max speed, no lazy matches */
-        Config::new(4, 6, 16, 6, medium::deflate_medium), // 3
-        Config::new(4, 12, 32, 24, medium::deflate_medium), // 4 /* lazy matches */
-        Config::new(8, 16, 32, 32, medium::deflate_medium), // 5
-        Config::new(8, 16, 128, 128, medium::deflate_medium), // 6
-        Config::new(8, 32, 128, 256, slow::deflate_slow), // 7
-        Config::new(32, 128, 258, 1024, slow::deflate_slow), // 8
-        Config::new(32, 258, 258, 4096, slow::deflate_slow), // 9 /* max compression */
+        Config::new(0, 0, 0, 0, quick::deflate_quick::<0>),   // 1
+        Config::new(4, 4, 8, 4, fast::deflate_fast::<0>),     // 2 /* max speed, no lazy matches */
+        Config::new(4, 6, 16, 6, medium::deflate_medium::<0>), // 3
+        Config::new(4, 12, 32, 24, medium::deflate_medium::<0>), // 4 /* lazy matches */
+        Config::new(8, 16, 32, 32, medium::deflate_medium::<0>), // 5
+        Config::new(8, 16, 128, 128, medium::deflate_medium::<0>), // 6
+        Config::new(8, 32, 128, 256, slow::deflate_slow::<0>), // 7
+        Config::new(32, 128, 258, 1024, slow::deflate_slow::<0>), // 8
+        Config::new(32, 258, 258, 4096, slow::deflate_slow::<0>), // 9 /* max compression */
     ]
 };

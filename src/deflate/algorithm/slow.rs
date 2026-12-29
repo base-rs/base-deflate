@@ -9,7 +9,7 @@ use crate::{
     DeflateFlush,
 };
 
-pub fn deflate_slow(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockState {
+pub fn deflate_slow<const B: u32>(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockState {
     let mut hash_head; /* head of hash chain */
     let mut bflush; /* set if current block must be flushed */
     let mut dist;
@@ -28,7 +28,7 @@ pub fn deflate_slow(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockSta
          * string following the next match.
          */
         if stream.state.lookahead < MIN_LOOKAHEAD {
-            fill_window(stream);
+            fill_window::<B>(stream);
             if stream.state.lookahead < MIN_LOOKAHEAD && flush == DeflateFlush::NoFlush {
                 return BlockState::NeedMore;
             }
@@ -38,13 +38,13 @@ pub fn deflate_slow(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockSta
             }
         }
 
-        let state = &mut stream.state;
+        let state = &mut *stream.state;
 
         /* Insert the string window[strstart .. strstart+2] in the
          * dictionary, and set hash_head to the head of the hash chain:
          */
         hash_head = if state.lookahead >= WANT_MIN_MATCH {
-            state.quick_insert_string(state.strstart)
+            state.quick_insert_string::<B>(state.strstart)
         } else {
             0
         };
@@ -99,7 +99,7 @@ pub fn deflate_slow(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockSta
             let mov_fwd = state.prev_length as usize - 1;
             if max_insert > state.strstart {
                 let insert_cnt = Ord::min(mov_fwd, max_insert - state.strstart);
-                state.insert_string(state.strstart + 1, insert_cnt);
+                state.insert_string::<B>(state.strstart + 1, insert_cnt);
             }
             state.prev_length = 0;
             state.match_available = false;
@@ -138,7 +138,7 @@ pub fn deflate_slow(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockSta
 
     assert_ne!(flush, DeflateFlush::NoFlush, "no flush?");
 
-    let state = &mut stream.state;
+    let state = &mut *stream.state;
 
     if state.match_available {
         let lc = state.window.filled()[state.strstart - 1];

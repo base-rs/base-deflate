@@ -1,0 +1,256 @@
+# Interface
+
+base-deflate compresses and decompresses DEFLATE, raw or in the zlib or gzip format, through two safe types, `Compressor` and `Decompressor`. Each works in one of two modes. As a stream, it takes input and output slices of any size and reports how much of each it used, which is what HTTP bodies need. In message mode, it compresses or decompresses one whole message per call, which is what WebSocket messages and one-shot payloads need. The message calls are a thin loop over the stream calls, not a second implementation. A caller never writes `unsafe` code. The engine underneath is zlib-rs's, which follows zlib-ng; the interface replaces zlib's `z_stream` and C functions, which this crate does not provide.
+
+## Summary
+
+- **Streams for bodies.** `compress(input, output, flush)` and `decompress(input, output)` take slices and return a `Progress`: the bytes read, the bytes written, and whether the call finished what it was asked. A caller can stop when its output is full and resume later, and compress straight into the storage it sends from. Each has an `_uninit` variant whose output is `&mut [MaybeUninit<u8>]`.
+- **Messages for WebSocket and one-shot payloads.** With `messages` in the options, `compress_message(input, output)` compresses a whole message, given as any number of slices, into output sized by `bound`, in one call, and ends it as the options say: with a sync flush, its `00 00 ff ff` tail kept or left out as RFC 7692 wants, or with the end of the stream. `decompress_message(fragments, output)` decompresses a message from its fragments, supplying a left-out tail itself, and stops at a size limit the options require.
+- **Context takeover is an option.** Without it, each message starts from fresh state, automatically.
+- **Options are checked once, and memory follows them.** `new` validates the options and makes the stream's one allocation, sized from them; no later call allocates. The compressor's hash table has `1 << min(memory_level + 7, 16)` entries unless `hash_bits` says otherwise, and the decompressor's window is `1 << window_bits` bytes in every format. With 12-bit windows, memory level 5 and a 14-bit table, a WebSocket connection's compressor and decompressor need 83.8 KiB together, against zlib-rs's 207.8 KiB. See [sizing](sizing.md).
+- **Reuse without allocating.** `reset` starts a new stream, and `reset_with` starts one with new options that fit the existing allocation, so a server can pool compressors across requests.
+- **Errors say what happened.** Invalid options, misuse and invalid data are separate error types with the reason in them.
+
+[HTTP](http.md) shows the HTTP uses: streamed response and request bodies, a flush per event, `Content-Encoding: deflate`, precompressed assets and pooling.
+
+## Types
+
+```rust ignore
+pub enum Format { Raw, Zlib, Gzip, ZlibOrRaw }      // default Zlib; ZlibOrRaw decompresses only
+pub enum Strategy { Default, Filtered, HuffmanOnly, Rle, Fixed }
+pub enum Flush { None, Partial, Sync, Full, Block, Finish }
+
+pub struct Messages {
+    pub end: MessageEnd,
+    pub context_takeover: bool,
+}
+pub enum MessageEnd { SyncFlush(Tail), Finish }
+pub enum Tail { Keep, Omit }
+
+pub struct CompressorOptions {
+    pub format: Format,
+    pub level: u8,                  // 0 to 9, default 6
+    pub window_bits: u8,            // 8 to 15, default 15
+    pub memory_level: u8,           // 1 to 9, default 8
+    pub hash_bits: Option<u8>,      // 8 to 16, default None: min(memory_level + 7, 16)
+    pub strategy: Strategy,
+    pub messages: Option<Messages>, // default None: a stream
+}
+
+pub struct DecompressorOptions {
+    pub format: Format,
+    pub window_bits: u8,            // 8 to 15, default 15
+    pub size_limit: Option<u64>,    // per stream, or per message; required with messages
+    pub messages: Option<Messages>,
+}
+
+pub struct Progress { pub read_size: usize, pub written_size: usize, pub finished: bool }
+pub struct MessageProgress { pub written_size: usize, pub finished: bool }
+
+impl Compressor {
+    pub fn new(options: CompressorOptions) -> Result<Self, OptionsError>;
+    pub fn options(&self) -> &CompressorOptions;
+    pub fn allocation_size(&self) -> usize;
+    pub fn bound(&self, input_size: usize) -> usize;
+    pub fn reset(&mut self);
+    pub fn reset_with(&mut self, options: CompressorOptions) -> Result<(), OptionsError>;
+    pub fn total_read_size(&self) -> u64;
+    pub fn total_written_size(&self) -> u64;
+
+    // A stream:
+    pub fn compress(&mut self, input: &[u8], output: &mut [u8], flush: Flush) -> Result<Progress, CompressError>;
+    pub fn compress_uninit(&mut self, input: &[u8], output: &mut [MaybeUninit<u8>], flush: Flush) -> Result<Progress, CompressError>;
+    pub fn set_dictionary(&mut self, dictionary: &[u8]) -> Result<(), CompressError>;
+
+    // Messages:
+    pub fn compress_message<I>(&mut self, input: I, output: &mut [u8]) -> Result<usize, CompressError>
+    where I: IntoIterator<Item: AsRef<[u8]>, IntoIter: Clone>;
+    pub fn compress_message_uninit<'o, I>(&mut self, input: I, output: &'o mut [MaybeUninit<u8>]) -> Result<&'o mut [u8], CompressError>
+    where I: IntoIterator<Item: AsRef<[u8]>, IntoIter: Clone>;
+}
+
+impl Decompressor {
+    pub fn new(options: DecompressorOptions) -> Result<Self, OptionsError>;
+    pub fn options(&self) -> &DecompressorOptions;
+    pub fn allocation_size(&self) -> usize;
+    pub fn reset(&mut self);
+    pub fn reset_with(&mut self, options: DecompressorOptions) -> Result<(), OptionsError>;
+    pub fn total_read_size(&self) -> u64;
+    pub fn total_written_size(&self) -> u64;
+
+    // A stream:
+    pub fn decompress(&mut self, input: &[u8], output: &mut [u8]) -> Result<Progress, DecompressError>;
+    pub fn decompress_uninit(&mut self, input: &[u8], output: &mut [MaybeUninit<u8>]) -> Result<Progress, DecompressError>;
+    pub fn set_dictionary(&mut self, dictionary: &[u8]) -> Result<(), DecompressError>;
+
+    // Messages:
+    pub fn decompress_message<I>(&mut self, fragments: I, output: &mut [u8]) -> Result<MessageProgress, DecompressError>
+    where I: IntoIterator<Item: AsRef<[u8]>>;
+    pub fn decompress_message_uninit<I>(&mut self, fragments: I, output: &mut [MaybeUninit<u8>]) -> Result<MessageProgress, DecompressError>
+    where I: IntoIterator<Item: AsRef<[u8]>>;
+}
+
+pub enum OptionsError { Level, WindowBits, MemoryLevel, HashBits, Format, Messages, SizeLimit, Allocation }
+pub enum CompressError { Mode, Finished, Dictionary, OutputTooSmall { needed_size: usize } }
+pub enum DecompressError { Mode, InvalidData { reason: &'static str }, DictionaryNeeded { dictionary_id: u32 }, Dictionary, SizeLimit }
+```
+
+Each public type has a file of its own. The options, progress and errors implement `Debug`, `Clone`, `Copy`, `PartialEq` and `Eq`, the options `Default`, and the errors `Display` and `core::error::Error`. `Compressor` and `Decompressor` are `Send` and `Sync`.
+
+## Options
+
+`new` and `reset_with` return `OptionsError` naming the first invalid option:
+
+- **`Level`, `MemoryLevel`, `HashBits`:** `level` above 9, `memory_level` outside 1 to 9, or `hash_bits` outside 8 to 16.
+- **`WindowBits`:** `window_bits` outside 8 to 15. A compressor takes 8 only in the zlib format, where it runs with 9 and says 9 in its header, as zlib does; raw and gzip compressors refuse 8, so a raw stream never uses more window than its options allow, which RFC 7692's `max_window_bits` relies on.
+- **`Format`:** `Format::ZlibOrRaw` for a compressor. A decompressor with it reads a zlib stream, or a raw one when the first two bytes are not a zlib header, as browsers and curl do for `Content-Encoding: deflate`; see [HTTP](http.md).
+- **`Messages`:** `MessageEnd::SyncFlush(Tail::Omit)` with a format other than `Raw`, since only a raw stream is framed by something else, or `MessageEnd::Finish` with `context_takeover`, since a finished stream has no context to keep.
+- **`SizeLimit`:** a decompressor with `messages` but no `size_limit`. A message decompressor without a limit would decompress a bomb of any size, so the limit is required there; for a stream it is optional, since a stream's caller sees every piece of output.
+- **`Allocation`:** `reset_with` options whose `window_bits`, `memory_level` or hash table bits are larger than the allocation was made for.
+
+## Streams
+
+### Progress
+
+`read_size` and `written_size` are the bytes of `input` read and of `output` written; the written bytes are `output[..written_size]`. Input that is read is in the stream's own buffers, so it never needs to be offered again, and the stream keeps no reference to `input` or `output` after the call. A call that can make no progress, such as one with an empty `output`, returns zero sizes rather than an error.
+
+`finished` is true when the call did everything it was asked:
+
+- **`compress`:** it read all of `input` and, for any flush but `Flush::None`, wrote all of that flush's output. After `Flush::Finish` that means the stream has ended. When `output` fills first, `finished` is false; the caller calls again with the rest of the input, the same flush and more room, whenever it has room, which is how backpressure works.
+- **`decompress`:** the stream ended: the final block, and for zlib and gzip the trailer, has been read, and all of its output written. The call reads no input after it, so `read_size` shows where the stream ended. Given more input after that, a gzip decompressor reads it as the next member, since RFC 1952 makes a gzip file a series of members, and the next call's `finished` is false until that member ends; anything else, and any input after a raw or zlib stream, returns `DecompressError::InvalidData` naming trailing data. A caller that wants to ignore what follows, as browsers do after a gzip member, stops calling. The size limit and the totals count across members.
+
+### Flushes
+
+`Flush` has zlib's meanings. `None` lets the compressor hold input to compress better. `Partial`, `Sync` and `Full` make everything read so far decodable: `Partial` ends the block with an empty fixed block, `Sync` with an empty stored block, which is byte-aligned and ends in `00 00 ff ff`, and `Full` does as `Sync` and also forgets the history, so decompression can start again there. `Block` ends the block without aligning it. `Finish` ends the stream, with the format's trailer. A stream always writes its tails; only message mode leaves one out.
+
+After `Finish` has finished, `compress` returns `CompressError::Finished` unless it is given no input and `Flush::Finish` again, which returns zero sizes and `finished`; `reset` starts a new stream.
+
+### Size limit
+
+With `size_limit`, `decompress` returns `DecompressError::SizeLimit` when the stream's output since `new` or the last reset would exceed the limit. It never writes past the limit: it offers the engine at most the room left under it, and when that fills, it checks with one byte of its own whether more output follows. A ratio limit, output against input, is the caller's to check with `total_read_size` and `total_written_size`; [HTTP](http.md) shows one.
+
+### Dictionaries
+
+`Compressor::set_dictionary` works before the first `compress` in the zlib format, and at any point between flushes in the raw format, as in zlib; in gzip, once a zlib stream has begun, or in message mode, it returns an error. A zlib decompressor that meets a stream needing a dictionary returns `DecompressError::DictionaryNeeded` with the dictionary's Adler-32; the caller calls `set_dictionary` and decompresses the rest. `Decompressor::set_dictionary` returns `DecompressError::Dictionary` when the dictionary's Adler-32 is not the one asked for, or in the gzip format.
+
+## Messages
+
+With `messages: Some(Messages { end, context_takeover })`, the compressor and decompressor work a whole message per call, and `compress`, `decompress` and `set_dictionary` return a `Mode` error, as `compress_message` and `decompress_message` do without `messages`.
+
+### Ends
+
+`end` says how each message ends:
+
+- **`MessageEnd::SyncFlush(Tail::Omit)`:** RFC 7692's `permessage-deflate`. The compressor ends each message with a sync flush whose empty stored block has its header bits and padding but not `00 00 ff ff`; the four bytes are never generated, so no split of the output can leave part of them behind. The decompressor supplies them itself after the message's last fragment. Raw only.
+- **`MessageEnd::SyncFlush(Tail::Keep)`:** each message ends with a whole sync flush, for protocols that keep it.
+- **`MessageEnd::Finish`:** each message is a complete stream, with the format's header and trailer, from fresh state: one-shot payloads such as precompressed HTTP assets, cached responses and TLS certificate compression (RFC 8879), which uses the zlib format.
+
+### Context takeover
+
+With `context_takeover`, a message may refer to the ones before it, and the decompressor resolves those references, as RFC 7692's context takeover allows. Without it, `compress_message` and `decompress_message` reset the stream before each message after the first, so each message is decodable alone and nothing of the earlier ones is kept. A broadcast, compressed once and sent to many recipients, needs a message decodable alone from a compressor that keeps its context; `reset` followed by `compress_message` gives one without allocating, and each recipient's own compressor must then `reset` too, since its peer's window now holds the broadcast.
+
+### Compressing
+
+`compress_message` compresses all of its input, given as any number of slices so that a message held in several buffers is not joined first, and ends it. `output` must have at least `bound` of the input's total size; otherwise the call returns `CompressError::OutputTooSmall` with that size before reading anything, so the compressor is unchanged. With that room the call always completes. It returns the bytes written, or for `compress_message_uninit` the written part of `output` as `&mut [u8]`. The input is iterated twice, once to total its size and once to compress it, which is why its iterator must be `Clone`; slice iterators and arrays of slices are.
+
+### Decompressing
+
+`decompress_message` decompresses a message from its fragments, read in place, then, with `Tail::Omit`, the tail from a constant. The decompressed size isn't known in advance, so the caller sizes `output`:
+
+- When the message fits, the call returns `finished` with the bytes written.
+- When `output` fills first, it returns `finished: false` with the bytes written. The caller makes more room, such as by growing its buffer, and calls again with the same fragments and the new room only; the decompressor remembers how far into the fragments and the tail it is, so nothing is decoded twice.
+- When the message would exceed `size_limit`, the call returns `DecompressError::SizeLimit`, having written nothing past the limit. A WebSocket endpoint closes with 1009.
+
+A message ending with `MessageEnd::SyncFlush` must end between blocks; a message cut short inside a block returns `DecompressError::InvalidData` rather than losing its end. A raw message may also contain blocks with `BFINAL` set, padded to a byte and followed by further blocks, which RFC 7692 §7.2.1 allows: the end of a DEFLATE stream ends nothing, and the decompressor starts a new stream at the next byte, keeping its window, so a sender that ends messages with final blocks can still use context takeover. When a message's data ends exactly at the end of such a stream, the message is complete without the tail. With `MessageEnd::Finish`, each message must be one complete stream, or for gzip one or more members; data after it returns `DecompressError::InvalidData`.
+
+### Output growth
+
+The output is a slice the caller sizes, rather than a growable buffer the decompressor fills, because that is never more expensive and is often cheaper:
+
+| | caller-sized slice, resumable (chosen) | growable `Vec<u8>` with a limit |
+|---|---|---|
+| allocations by base-deflate per message | none | none when the vector has room, else one per growth |
+| allocations by the caller | none with a reused buffer, or a pool slot of the limit's size; else its own growth | the vector, unless reused |
+| copies of the compressed input | none: fragments are read in place, the tail comes from a constant | none |
+| copies of the output | written once into the caller's storage; growth copies what is written so far | written once into the vector; growth copies what is written so far |
+| handing the output to base-buffer | none: decompress into `StreamBuffer::spare_up_to` room, then `filled` | none: `StreamBuffer::adopt` |
+
+Both write each byte once when the room suffices; only the slice can always avoid allocating, since a caller can decompress into a fixed buffer of the limit's size or into a pool slot, and it serves base-buffer's own storage directly.
+
+### Bound
+
+`Compressor::bound(input_size)` is an upper bound on the output of compressing `input_size` bytes, including the format's header and trailer:
+
+- for a stream, from a new or reset compressor, or from one whose last flush was `Sync`, `Full` or `Finish` and has finished, through any one flush;
+- for a message, for `compress_message` with that much input, whatever messages came before.
+
+It is zlib-ng's `deflateBound` plus the empty stored block that a sync flush adds: one byte of header bits and padding, and four of tail when the tail is kept. The tests check it against incompressible input for every format, level, window, memory level, strategy, flush and message end, and report the largest slack.
+
+## WebSocket
+
+RFC 7692's `permessage-deflate` is message mode with raw DEFLATE, `MessageEnd::SyncFlush(Tail::Omit)`, and context takeover as negotiated:
+
+```rust
+use base_deflate::{
+    Compressor, CompressorOptions, Decompressor, DecompressorOptions, Format, MessageEnd,
+    Messages, Tail,
+};
+
+let messages = Messages {
+    end: MessageEnd::SyncFlush(Tail::Omit),
+    context_takeover: true,
+};
+let mut compressor = Compressor::new(CompressorOptions {
+    format: Format::Raw,
+    window_bits: 12,
+    memory_level: 5,
+    hash_bits: Some(14),
+    messages: Some(messages),
+    ..CompressorOptions::default()
+})?;
+let mut decompressor = Decompressor::new(DecompressorOptions {
+    format: Format::Raw,
+    window_bits: 12,
+    size_limit: Some(16 << 20),
+    messages: Some(messages),
+})?;
+
+for message in [&b"Hello, hello, hello!"[..], b"Hello again, hello again."] {
+    // One call per message; `bound` leaves room for all of it.
+    let mut payload = vec![0; compressor.bound(message.len())];
+    let size = compressor.compress_message([message], &mut payload)?;
+    payload.truncate(size);
+    assert!(!payload.ends_with(&[0x00, 0x00, 0xff, 0xff]));
+
+    // The payload arrives in frames, decompressed in place; the output here starts small and
+    // grows.
+    let frames: Vec<&[u8]> = payload.chunks(4).collect();
+    let mut received = vec![0; 8];
+    let mut received_size = 0;
+    loop {
+        let progress = decompressor.decompress_message(&frames, &mut received[received_size..])?;
+        received_size += progress.written_size;
+        if progress.finished {
+            break;
+        }
+        received.resize(received.len() * 2, 0);
+    }
+    assert_eq!(&received[..received_size], message);
+}
+# Ok::<(), Box<dyn core::error::Error>>(())
+```
+
+The second message refers back to the first, which is context takeover. With `context_takeover: false`, each message is compressed and decompressed alone.
+
+## Not provided
+
+This crate drops zlib's C interface and the parts of zlib that only it needs: `z_stream`, the C allocator hooks, `inflateBack`, gzip header fields (the compressor writes a minimal header, with no time and the operating system "unknown" so that output is the same on every platform, and the decompressor checks and skips one), `deflatePrime`, `deflateParams` and `deflateTune`, copying a stream, `inflateSync`, `inflateMark` and `inflateUndermine`, reading a dictionary back, the one-shot `compress` and `uncompress` functions, and the public checksum functions. [Removed features](removed.md) says why for each.
+
+## Optimisations
+
+The interface leaves room for these; a later change measures and makes them:
+
+1. **The pending-buffer copy on compress.** The compressor builds its output in a pending buffer and copies it into `output`. Writing blocks directly into `output` when it has room would remove a copy of every compressed byte, on every path in the tables of this document and [HTTP](http.md).
+2. **The window update after the end of a stream or before a reset.** The decompressor copies its output into its window after every call. When the stream has ended, or a message decompressor without context takeover is about to reset, that copy is wasted.
+3. **The hash table's size check.** The constant-size hash instances check once per access that the table has the size they were compiled for; hoisting the check to once per call would make them as cheap as zlib-rs's fixed table.
+4. **Clearing the hash table on reset.** `reset` zeroes the whole table, up to 128 KiB; tracking the entries used since the last reset would clear less for short messages and small responses.

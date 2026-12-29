@@ -9,14 +9,14 @@ use crate::{
     DeflateFlush,
 };
 
-pub fn deflate_fast(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockState {
+pub fn deflate_fast<const B: u32>(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockState {
     loop {
         // Make sure that we always have enough lookahead, except
         // at the end of the input file. We need STD_MAX_MATCH bytes
         // for the next match, plus WANT_MIN_MATCH bytes to insert the
         // string following the next match.
         if stream.state.lookahead < MIN_LOOKAHEAD {
-            fill_window(stream);
+            fill_window::<B>(stream);
             if stream.state.lookahead < MIN_LOOKAHEAD && flush == DeflateFlush::NoFlush {
                 return BlockState::NeedMore;
             }
@@ -25,7 +25,7 @@ pub fn deflate_fast(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockSta
             }
         }
 
-        let state = &mut stream.state;
+        let state = &mut *stream.state;
 
         // Insert the string window[strstart .. strstart+2] in the
         // dictionary, and set hash_head to the head of the hash chain:
@@ -37,7 +37,7 @@ pub fn deflate_fast(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockSta
                     .try_into()
                     .unwrap(),
             );
-            let hash_head = StandardHashCalc::quick_insert_value(state, state.strstart, val);
+            let hash_head = StandardHashCalc::quick_insert_value::<B>(state, state.strstart, val);
             let dist = state.strstart as isize - hash_head as isize;
 
             // Find the longest match for the string starting at offset state.strstart.
@@ -63,11 +63,11 @@ pub fn deflate_fast(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockSta
                         match_len -= 1; /* string at strstart already in table */
                         state.strstart += 1;
 
-                        state.insert_string(state.strstart, match_len);
+                        state.insert_string::<B>(state.strstart, match_len);
                         state.strstart += match_len;
                     } else {
                         state.strstart += match_len;
-                        StandardHashCalc::quick_insert_string(
+                        StandardHashCalc::quick_insert_string::<B>(
                             state,
                             state.strstart + 2 - STD_MIN_MATCH,
                         );

@@ -64,7 +64,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b8accb0f53c9556397e35ff3f4bebb35ecfec6e622bc25a0c36a83142037c070"
 dependencies = [
  "bake",
- "bake-license 0.3.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "bake-license",
  "bake-releases",
  "base-markdown",
  "serde",
@@ -79,19 +79,6 @@ dependencies = [
 [[package]]
 name = "bake-license"
 version = "0.3.0"
-dependencies = [
- "bake",
- "base-markdown",
- "ra-ap-rustc_lexer",
- "tempfile",
- "toml_edit",
-]
-
-[[package]]
-name = "bake-license"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b55da3748f6bcb0167b9ac44ee7f827157a7521b263d173cba5abfcf13f3de5e"
 dependencies = [
  "bake",
  "base-markdown",
@@ -184,7 +171,6 @@ name = "base-deflate-bake"
 version = "0.0.0"
 dependencies = [
  "bake",
- "bake-license 0.3.0",
  "base-project",
 ]
 
@@ -212,7 +198,7 @@ dependencies = [
  "bake",
  "bake-agent-context",
  "bake-cargo",
- "bake-license 0.3.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "bake-license",
  "bake-markdown",
  "bake-readme",
  "bake-releases",

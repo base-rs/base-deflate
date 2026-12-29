@@ -14,7 +14,20 @@ include = ["src/**", "tests/**", "design/**", "Cargo.toml", "readme.md", "licens
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)", "cfg(zlib_debug)"] }
+
+[features]
+default = ["std"]
+# Detects CPU features at run time; without it, only those enabled at compile time are used.
+std = []
+# Uses VPCLMULQDQ for CRC-32.
+vpclmulqdq = []
+# Uses AVX-512 for CRC-32 and Adler-32.
+avx512 = ["vpclmulqdq"]
+# Uses LSX on LoongArch; stable from Rust 1.102.
+lsx = []
+# Uses AltiVec, VSX and POWER9 vector instructions on PowerPC; needs a nightly compiler.
+altivec = []
 
 [dependencies]
 

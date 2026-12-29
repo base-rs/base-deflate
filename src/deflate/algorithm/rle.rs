@@ -19,7 +19,7 @@ pub fn deflate_rle(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockStat
         // for the next match, plus WANT_MIN_MATCH bytes to insert the
         // string following the next match.
         if stream.state.lookahead < MIN_LOOKAHEAD {
-            fill_window(stream);
+            fill_window::<0>(stream);
             if stream.state.lookahead < MIN_LOOKAHEAD && flush == DeflateFlush::NoFlush {
                 return BlockState::NeedMore;
             }
@@ -29,7 +29,7 @@ pub fn deflate_rle(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockStat
         }
 
         /* See how many times the previous byte repeats */
-        let state = &mut stream.state;
+        let state = &mut *stream.state;
         if state.lookahead >= STD_MIN_MATCH && state.strstart > 0 {
             let scan = &state.window.filled()[state.strstart - 1..][..3 + 256];
 

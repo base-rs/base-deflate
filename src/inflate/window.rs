@@ -216,7 +216,7 @@ impl<'a> Window<'a> {
     }
 }
 
-#[cfg(all(test, feature = "rust-allocator"))]
+#[cfg(test)]
 mod test {
     use super::*;
 
