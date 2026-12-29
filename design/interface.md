@@ -16,7 +16,8 @@ base-deflate compresses and decompresses DEFLATE, raw or in the zlib or gzip for
 ## Types
 
 ```rust ignore
-pub enum Format { Raw, Zlib, Gzip, ZlibOrRaw }      // default Zlib; ZlibOrRaw decompresses only
+pub enum Format { Raw, Zlib, Gzip }                 // default Zlib
+impl Format { pub const fn detect_deflate_body(prefix: [u8; 2]) -> Format }  // Zlib or Raw
 pub enum Strategy { Default, Filtered, HuffmanOnly, Rle, Fixed }
 pub enum Flush { None, Partial, Sync, Full, Block, Finish }
 
@@ -112,7 +113,6 @@ Each public type has a file of its own. The options, progress and errors impleme
 
 - **`Level`, `MemoryLevel`, `HashBits`:** `level` above 9, `memory_level` outside 1 to 9, or `hash_bits` outside 8 to 16.
 - **`WindowBits`:** `window_bits` outside 8 to 15. A compressor takes 8 only in the zlib format, where it runs with 9 and says 9 in its header, as zlib does; raw and gzip compressors refuse 8, so a raw stream never uses more window than its options allow, which RFC 7692's `max_window_bits` relies on.
-- **`Format`:** `Format::ZlibOrRaw` for a compressor. A decompressor with it reads a zlib stream, or a raw one when the first two bytes are not a zlib header, as browsers and curl do for `Content-Encoding: deflate`; see [HTTP](http.md).
 - **`Messages`:** `MessageEnd::SyncFlush(Tail::Omit)` with a format other than `Raw`, since only a raw stream is framed by something else, or `MessageEnd::Finish` with `context_takeover`, since a finished stream has no context to keep.
 - **`Allocation`:** `reset_with` options that need a larger allocation than `new` made: in practice a larger window, memory level or hash table.
 
@@ -269,7 +269,8 @@ This crate drops zlib's C interface and the parts of zlib that only it needs: `z
 
 The interface leaves room for these; a later change measures and makes them:
 
-1. **The pending-buffer copy on compress.** The compressor builds its output in a pending buffer and copies it into `output`. Writing blocks directly into `output` when it has room would remove a copy of every compressed byte, on every path in the tables of this document and [HTTP](http.md).
-2. **The window update after the end of a stream or before a reset.** The decompressor copies its output into its window after every call. When the stream has ended, or a message decompressor without context takeover is about to reset, that copy is wasted.
-3. **The hash table's size check.** The constant-size hash instances check once per access that the table has the size they were compiled for; hoisting the check to once per call would make them as cheap as zlib-rs's fixed table.
-4. **Clearing the hash table on reset.** `reset` zeroes the whole table, up to 128 KiB; tracking the entries used since the last reset would clear less for short messages and small responses.
+1. **Clearing the trees for every block.** About 14,800 of the 28,200 instructions that compressing a 16-byte message takes, half the cost of a small message, are libc's `memset` and `memcpy`: building the trees in `flush_block_only` swaps each whole tree descriptor into a `TreeDesc::EMPTY` temporary and back, and `init_block` zeroes every code's frequency. Taking the trees without copying them, and clearing only the frequencies a block used, would remove most of it. The coordinator put this first.
+2. **The pending-buffer copy on compress.** The compressor builds its output in a pending buffer and copies it into `output`. Writing blocks directly into `output` when it has room would remove a copy of every compressed byte, on every path in the tables of this document and [HTTP](http.md).
+3. **The window update after the end of a stream or before a reset.** The decompressor copies its output into its window after every call. When the stream has ended, or a message decompressor without context takeover is about to reset, that copy is wasted.
+4. **The hash table's size check.** The constant-size hash instances check once per access that the table has the size they were compiled for; hoisting the check to once per call would make them as cheap as zlib-rs's fixed table.
+5. **Clearing the hash table on reset.** `reset` zeroes the whole table, up to 128 KiB; tracking the entries used since the last reset would clear less for short messages and small responses.

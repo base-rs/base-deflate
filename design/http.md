@@ -9,7 +9,7 @@ base-http has no compression yet. Its bodies are read into a caller's `BufferLis
 - **Response bodies stream.** `compress` writes into whatever room the caller has, such as the rest of a 16 KiB frame or the room its flow-control credit allows, and stops when it is full; the next call resumes. `Flush::Finish` writes the gzip or zlib trailer. Nothing is copied but the pending-buffer copy every compression has.
 - **Events flush.** `Flush::Sync` after each event makes it decodable at once; a stream never leaves out the tail.
 - **Request bodies decompress under limits.** `size_limit` bounds the output, without writing past it; a ratio limit is three lines over the totals. A gzip body may have several members, and anything after the end is an error.
-- **`Content-Encoding: deflate` reads both forms.** `Format::ZlibOrRaw` decompresses zlib, as RFC 9110 says, or raw DEFLATE, as some servers send and as browsers and curl accept.
+- **`Content-Encoding: deflate` reads both forms.** `Format::detect_deflate_body` chooses zlib, as RFC 9110 says, or raw DEFLATE, as some servers send and as browsers and curl accept, from the body's first two bytes.
 - **Assets compress in one call.** A `MessageCompressor` with `MessageEnd::Finish` makes each call a complete gzip or zlib stream.
 - **Compressors pool.** `reset` and `reset_with` reuse the allocation, so a pool hands out compressors without allocating.
 - **Small bodies are the caller's call.** The overhead is a fixed few bytes per format and `bound` gives the worst case; base-http picks the threshold.
@@ -20,13 +20,13 @@ Per message or body, after `new`:
 
 | Path | allocations by base-deflate | copies of input | copies of output |
 |---|---|---|---|
-| WebSocket message, compress | none | none: the slices are read in place | pending buffer to the payload ([optimisation 1](interface.md#optimisations)) |
-| WebSocket message, decompress | none | none: fragments in place, the tail from a constant | written once into the caller's room; window update (2) |
-| response body, chunked or DATA frames | none | none | pending buffer to the frame's storage (1); no copy for the chunk line or frame header |
+| WebSocket message, compress | none | none: the slices are read in place | pending buffer to the payload ([optimisation 2](interface.md#optimisations)) |
+| WebSocket message, decompress | none | none: fragments in place, the tail from a constant | written once into the caller's room; window update (3) |
+| response body, chunked or DATA frames | none | none | pending buffer to the frame's storage (2); no copy for the chunk line or frame header |
 | events with a sync flush each | none | none | as above |
 | request body, decompress | none | none: each piece in place | written once into the body's chunk storage; window update |
-| `deflate` detected as zlib or raw | none | none: the first byte is held in the state if it arrives alone | as above |
-| asset, one call | none | none | pending buffer to the output (1) |
+| `deflate` detected as zlib or raw | none | none: the caller holds the first byte if it arrives alone | as above |
+| asset, one call | none | none | pending buffer to the output (2) |
 | pooled compressor, `reset` or `reset_with` | none | — | — |
 
 A caller's own allocations are its output storage, which base-buffer pools, and, for WebSocket messages larger than its buffer, the growth of that buffer ([output growth](interface.md#output-growth)).
@@ -258,10 +258,49 @@ RFC 9110 §8.4.1.2 defines `deflate` as the zlib format, but some servers have s
 - **Firefox** (`nsHTTPCompressConv`) also retries a `deflate` body as raw when it is not zlib.
 - **curl** (`lib/content_encoding.c`) decompresses `deflate` with `inflateInit`, as zlib, and on a data error before any output resets to raw, tolerating four unknown bytes after it. For `gzip` it uses `windowBits` 15 + 32, which accepts gzip or zlib, and it refuses a second gzip member.
 
-`Format::ZlibOrRaw` is that fallback for decompressors: a zlib stream when the first two bytes are a zlib header (method 8, window at most 32 KiB, header check a multiple of 31), and raw DEFLATE otherwise. The test is unambiguous for raw streams from zlib-family compressors: a raw stream whose first byte passes it would begin with a stored block whose padding bits are not zero, which they never write. Deciding from the header, rather than by trying zlib and replaying, means no input is held back but a single first byte when it arrives alone, and no output is written twice.
+`Format::detect_deflate_body` chooses the format from the first two bytes, as the coordinator decided, rather than as a decompress-only format: `Zlib` when they are a zlib header without a preset dictionary (method 8, window at most 32 KiB, the two bytes a multiple of 31, RFC 1950 §2.2), and `Raw` otherwise. A pure function means no engine mode, no format a compressor would have to refuse, and no input held inside the decompressor. The caller makes the decompressor once two bytes have arrived, holding a first byte that arrives alone, and nothing is decompressed twice.
 
-```rust ignore
+```rust
 use base_deflate::{Compressor, CompressorOptions, Decompressor, DecompressorOptions, Flush, Format};
+
+/// Decompresses a `deflate` body arriving in `chunks` into `output`, returning its size.
+fn read_deflate_body(chunks: &[&[u8]], output: &mut [u8]) -> Result<usize, Box<dyn core::error::Error>> {
+    let mut decompressor = None;
+    // A first byte that arrived alone, until the second does.
+    let mut first = None;
+    let mut written_size = 0;
+    let mut finished = false;
+    for &chunk in chunks {
+        let decompressor = match &mut decompressor {
+            Some(decompressor) => decompressor,
+            None => {
+                let prefix = match (first, chunk) {
+                    (Some(a), [b, ..]) => [a, *b],
+                    (None, [a, b, ..]) => [*a, *b],
+                    (None, [a]) => {
+                        first = Some(*a);
+                        continue;
+                    }
+                    (_, []) => continue,
+                };
+                let format = Format::detect_deflate_body(prefix);
+                let decompressor: &mut Decompressor = decompressor.insert(Decompressor::new(DecompressorOptions { format, ..DecompressorOptions::default() })?);
+                if let Some(a) = first.take() {
+                    written_size += decompressor.decompress(&[a], &mut output[written_size..])?.written_size;
+                }
+                decompressor
+            }
+        };
+        let progress = decompressor.decompress(chunk, &mut output[written_size..])?;
+        assert_eq!(progress.read_size, chunk.len(), "the output has room for the body");
+        written_size += progress.written_size;
+        finished = progress.finished;
+    }
+    if !finished {
+        return Err("the body ended before its stream".into());
+    }
+    Ok(written_size)
+}
 
 let body = b"deflate, either way, deflate";
 for format in [Format::Zlib, Format::Raw] {
@@ -269,19 +308,23 @@ for format in [Format::Zlib, Format::Raw] {
     let mut compressed = vec![0; compressor.bound(body.len())];
     let size = compressor.compress(body, &mut compressed, Flush::Finish)?.written_size;
 
-    let mut decompressor = Decompressor::new(DecompressorOptions { format: Format::ZlibOrRaw, ..DecompressorOptions::default() })?;
-    let mut output = [0; 64];
     // The first byte alone, then the rest.
-    let first = decompressor.decompress(&compressed[..1], &mut output)?;
-    assert_eq!(first.read_size, 1);
-    let rest = decompressor.decompress(&compressed[1..size], &mut output)?;
-    assert!(rest.finished);
-    assert_eq!(&output[..rest.written_size], body);
+    let mut output = [0; 64];
+    let written_size = read_deflate_body(&[&compressed[..1], &compressed[1..size]], &mut output)?;
+    assert_eq!(&output[..written_size], body);
 }
 # Ok::<(), Box<dyn core::error::Error>>(())
 ```
 
-A server should send zlib, which `Format::Zlib` writes; `ZlibOrRaw` is only for reading. base-deflate does not offer zlib's `windowBits + 32`, gzip or zlib detected from the header: a `gzip` body is gzip, and a client that wants curl's tolerance can look for gzip's `1f 8b` itself and choose the format. Few servers send `deflate` at all; browsers and curl ask for `gzip, deflate` and most servers answer with gzip.
+**When a raw body starts with a zlib header.** The choice is certain for raw streams from zlib and compressors like it: a raw stream whose first byte passes the test begins with a stored block whose padding bits are not all zero, which they never write. RFC 1951 lets padding be anything, though, so another compressor's raw stream can start with a zlib header (about one stored block in 31 with non-zero padding and a window nibble of 7 or less, and the dictionary bit clear). `detect_deflate_body` then says `Zlib`, and decompressing fails: the zlib decompressor reads the raw stream's third byte onwards as DEFLATE, and in practice fails before writing anything, as `a_raw_body_can_start_with_a_zlib_header` in `tests/http.rs` shows. Clients resolve it by retrying:
+
+- **Chromium** (`GzipSourceStream`, `STATE_SNIFFING_DEFLATE_HEADER`) decompresses as zlib and, on any error before the first output, within the first 1000 bytes, inserts the zlib header `78 01` ahead of the body and replays it, so the body is read as raw. A header that asks for a dictionary is such an error too, which is why `detect_deflate_body` doesn't take one as zlib.
+- **Firefox** (`nsHTTPCompressConv`) decompresses as zlib and, on `Z_DATA_ERROR`, inserts a header and replays the current chunk, once.
+- **curl** (`inflate_stream` in `lib/content_encoding.c`) decompresses as zlib and, on `Z_DATA_ERROR` before any output, restarts with `inflateReset2(z, -MAX_WBITS)` as raw.
+
+A client that wants that tolerance keeps the body's bytes until its first output, and on `DecompressError::InvalidData` before any output starts again with `Format::Raw`. base-deflate leaves that to the caller, since it means holding input, and the case doesn't arise for compressors in use. A server should send zlib, which `Format::Zlib` writes.
+
+base-deflate doesn't offer zlib's `windowBits + 32`, gzip or zlib detected from the header: a `gzip` body is gzip, and a client that wants curl's tolerance can look for gzip's `1f 8b` itself and choose the format. Few servers send `deflate` at all; browsers and curl ask for `gzip, deflate` and most servers answer with gzip.
 
 ## Assets
 

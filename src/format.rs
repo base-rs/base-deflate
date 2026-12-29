@@ -18,6 +18,41 @@ pub enum Format {
 }
 
 impl Format {
+    /// The format of an HTTP body sent as `Content-Encoding: deflate`, from its first two bytes:
+    /// [`Format::Zlib`] when they are a zlib header without a preset dictionary, as RFC 9110 says
+    /// the body is, and [`Format::Raw`] otherwise, which some servers send instead.
+    ///
+    /// A zlib header (RFC 1950 §2.2) names the DEFLATE method and a window of at most 32 KiB, and
+    /// its check bits make the two bytes, read big-endian, a multiple of 31. An HTTP body can't
+    /// name a dictionary, so a header that asks for one is not taken as zlib, as Chromium also
+    /// decides. No raw stream from zlib or a compressor like it starts with a zlib header: one
+    /// that did would begin with a stored block whose padding bits are not all zero, which they
+    /// never write. A raw stream from another compressor can, and then decompressing it as zlib
+    /// fails; `design/http.md` describes how browsers recover.
+    ///
+    /// Every DEFLATE stream is at least two bytes, so a shorter body is incomplete in either
+    /// format.
+    ///
+    /// ```
+    /// use base_deflate::Format;
+    ///
+    /// assert_eq!(Format::detect_deflate_body([0x78, 0x9c]), Format::Zlib);
+    /// // A fixed-code block, as raw DEFLATE.
+    /// assert_eq!(Format::detect_deflate_body([0x4b, 0x49]), Format::Raw);
+    /// ```
+    pub const fn detect_deflate_body(prefix: [u8; 2]) -> Format {
+        let [method_and_window, flags] = prefix;
+        let deflate = method_and_window & 0x0f == 8;
+        let window_fits = method_and_window >> 4 <= 7;
+        let dictionary = flags & 0x20 != 0;
+        let checked = ((method_and_window as u16) << 8 | flags as u16) % 31 == 0;
+        if deflate && window_fits && !dictionary && checked {
+            Format::Zlib
+        } else {
+            Format::Raw
+        }
+    }
+
     /// The engine's `wrap`: 0 for raw DEFLATE, 1 for zlib and 2 for gzip.
     pub(crate) fn wrap(self) -> u8 {
         match self {
