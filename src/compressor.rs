@@ -71,6 +71,12 @@ impl Compressor {
         deflate::bound(&self.stream, input_size).saturating_add(5)
     }
 
+    /// [`Compressor::bound`] for a new stream with the same options, whatever this one has
+    /// written: a header with the dictionary's id that was never written, or a trailer that was.
+    pub(crate) fn new_stream_bound(&self, input_size: usize) -> usize {
+        deflate::new_stream_bound(&self.stream, input_size).saturating_add(5)
+    }
+
     /// Starts a new stream with the same options, keeping the allocation.
     pub fn reset(&mut self) {
         deflate::reset(&mut self.stream);

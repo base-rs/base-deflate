@@ -245,7 +245,8 @@ fn messages_are_input_in_pieces() {
 
 #[test]
 fn an_empty_message_is_one_byte() {
-    // RFC 7692 §7.2.3.6: an empty message compresses to a single 0x00, its tail omitted.
+    // An empty message compresses to the sync flush's empty stored block, with its tail omitted:
+    // a single 0x00, as RFC 7692 §7.2.3.6 sends for an empty final fragment.
     for context_takeover in [true, false] {
         let messages = Messages {
             end: OMIT,
@@ -379,8 +380,10 @@ fn final_block_stream(message: &[u8], dictionary: &[u8]) -> Vec<u8> {
 
 #[test]
 fn final_blocks_keep_the_window() {
-    // RFC 7692 §7.2.3.4: a sender may end a message with a final block, which needs no tail, and
-    // may still refer to it from the next message.
+    // RFC 7692 §7.2.3.4: a sender may end a message with a final block, and may still refer to
+    // it from the next message. The RFC's sender appends a 0x00, so that the tail completes an
+    // empty stored block; this decompressor also takes the message without it, when the stream
+    // ends without reading the tail.
     let first = b"Hello, hello, hello, final block!";
     let second = b"Hello, hello, hello, final block! Once more.";
     let payloads = [
@@ -837,6 +840,9 @@ fn bound_holds_for_every_message() {
                     seed += 1;
                     let input = random(size, seed);
                     let bound = compressor.bound(size);
+                    // Whatever messages came before.
+                    let new = MessageCompressor::new(options, messages).unwrap();
+                    assert_eq!(bound, new.bound(size), "{options:?} {messages:?}");
                     let mut output = vec![0; bound];
                     // One byte short is refused before anything is read.
                     if bound > 0 {
@@ -1338,5 +1344,212 @@ fn a_stream_that_ends_inside_the_implied_tail_goes_on_after_it() {
             })
         );
         assert_eq!(output[0], 0x00);
+    }
+
+    // A final stored block of two bytes, `01 02 00 fd ff`, whose bytes are the tail's first two,
+    // `00 00`: the stream ends with `ff ff` of the tail left, which begins a stream with a block
+    // type that doesn't exist.
+    let mut decompressor =
+        MessageDecompressor::new(decompressor_options(Format::Raw, None), messages).unwrap();
+    assert_eq!(
+        decompressor.decompress_message([[0x01, 0x02, 0x00, 0xfd, 0xff]], &mut [0; 64]),
+        Err(DecompressError::InvalidData {
+            reason: "invalid block type"
+        })
+    );
+}
+
+#[test]
+#[cfg_attr(panic = "abort", ignore = "catches a panic")]
+fn after_a_panic_a_zlib_or_gzip_peer_starts_again() {
+    let messages = Messages {
+        end: KEEP,
+        context_takeover: true,
+    };
+    for format in [Format::Zlib, Format::Gzip] {
+        let mut compressor = MessageCompressor::new(compressor_options(format), messages).unwrap();
+        let mut decompressor =
+            MessageDecompressor::new(decompressor_options(format, None), messages).unwrap();
+        let mut payload = vec![0; compressor.bound(64)];
+        let first = b"Hello, hello, hello, hello.";
+        let size = compressor.compress_message([first], &mut payload).unwrap();
+        assert_eq!(
+            decompress_message(&mut decompressor, &[&payload[..size]], 64).unwrap(),
+            first
+        );
+        let header = payload[..2].to_vec();
+        let growing = Growing {
+            passes: Default::default(),
+            started: false,
+        };
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            compressor.compress_message(growing, &mut payload)
+        }))
+        .unwrap_err();
+
+        // The next message begins a new stream, with a header, which the peer reads only once it
+        // starts again too.
+        let second = b"Hello, hello, hello, hello, again.";
+        let size = compressor.compress_message([second], &mut payload).unwrap();
+        assert_eq!(payload[..2], header, "{format:?}");
+        decompressor.reset();
+        assert_eq!(
+            decompress_message(&mut decompressor, &[&payload[..size]], 64).unwrap(),
+            second
+        );
+    }
+}
+
+#[test]
+#[cfg_attr(panic = "abort", ignore = "catches a panic")]
+fn fragments_that_panic_leave_the_decompressor_refusing() {
+    let interrupted = DecompressError::InvalidData {
+        reason: "an earlier call was interrupted",
+    };
+    for (format, messages) in framings() {
+        let mut compressor = MessageCompressor::new(compressor_options(format), messages).unwrap();
+        let mut decompressor =
+            MessageDecompressor::new(decompressor_options(format, None), messages).unwrap();
+        let message = b"Hello, hello, hello, hello.";
+        let mut payload = vec![0; compressor.bound(message.len())];
+        let size = compressor
+            .compress_message([message], &mut payload)
+            .unwrap();
+        let payload = &payload[..size];
+        let (front, back) = payload.split_at(size / 2);
+
+        // The iterator panics after the first fragment is read.
+        let mut output = vec![0; 64];
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let fragments = [front, back]
+                .into_iter()
+                .enumerate()
+                .map(|(index, fragment)| {
+                    assert_eq!(index, 0, "the fragments' iterator panics");
+                    fragment
+                });
+            decompressor.decompress_message(fragments, &mut output)
+        }))
+        .unwrap_err();
+        assert_eq!(
+            decompressor.decompress_message([payload], &mut output),
+            Err(interrupted),
+            "{format:?} {messages:?}"
+        );
+
+        decompressor.reset();
+        assert_eq!(
+            decompress_message(&mut decompressor, &[payload], 64).unwrap(),
+            message,
+            "{format:?} {messages:?}"
+        );
+    }
+}
+
+#[test]
+fn rfc_7692_examples() {
+    let messages = |context_takeover| Messages {
+        end: OMIT,
+        context_takeover,
+    };
+    let hello: &[u8] = &[0xf2, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00];
+    // §7.2.3.1, also in two fragments; §7.2.3.3, a stored block; §7.2.3.4, a final block with
+    // the 0x00 that completes the tail, and without it; §7.2.3.5, two blocks.
+    let alone: [&[&[u8]]; 6] = [
+        &[hello],
+        &[&hello[..3], &hello[3..]],
+        &[&[
+            0x00, 0x05, 0x00, 0xfa, 0xff, 0x48, 0x65, 0x6c, 0x6c, 0x6f, 0x00,
+        ]],
+        &[&[0xf3, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00, 0x00]],
+        &[&[0xf3, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00]],
+        &[&[
+            0xf2, 0x48, 0x05, 0x00, 0x00, 0x00, 0xff, 0xff, 0xca, 0xc9, 0xc9, 0x07, 0x00,
+        ]],
+    ];
+    for step in [1, 2, 7] {
+        for fragments in alone {
+            let mut decompressor =
+                MessageDecompressor::new(decompressor_options(Format::Raw, None), messages(false))
+                    .unwrap();
+            for _ in 0..2 {
+                assert_eq!(
+                    decompress_message(&mut decompressor, fragments, step).unwrap(),
+                    b"Hello",
+                    "{fragments:x?} {step}"
+                );
+            }
+        }
+        // §7.2.3.2: the second message refers to the first.
+        let mut decompressor =
+            MessageDecompressor::new(decompressor_options(Format::Raw, None), messages(true))
+                .unwrap();
+        for payload in [hello, &[0xf2, 0x00, 0x11, 0x00, 0x00]] {
+            assert_eq!(
+                decompress_message(&mut decompressor, &[payload], step).unwrap(),
+                b"Hello"
+            );
+        }
+    }
+
+    // The compressor writes §7.2.3.1's and §7.2.3.2's bytes too.
+    let mut compressor =
+        MessageCompressor::new(compressor_options(Format::Raw), messages(true)).unwrap();
+    let mut payload = vec![0; compressor.bound(5)];
+    let size = compressor
+        .compress_message([b"Hello"], &mut payload)
+        .unwrap();
+    assert_eq!(&payload[..size], hello);
+    let size = compressor
+        .compress_message([b"Hello"], &mut payload)
+        .unwrap();
+    assert_eq!(&payload[..size], [0xf2, 0x00, 0x11, 0x00, 0x00]);
+}
+
+#[test]
+fn an_empty_payload_is_read_alike_after_any_message() {
+    // With the tail omitted, an empty payload is the tail alone, an unfinished stored block,
+    // whether or not the message before ended its stream. With the tail kept, it is no data, an
+    // empty message.
+    for (end, expected) in [
+        (
+            OMIT,
+            Err(DecompressError::InvalidData {
+                reason: "the message ends inside a block",
+            }),
+        ),
+        (KEEP, Ok(Vec::new())),
+    ] {
+        let messages = Messages {
+            end,
+            context_takeover: true,
+        };
+        // RFC 7692 §7.2.3.1 and §7.2.3.4, with the 0x00 that completes the tail, and, with the
+        // tail omitted, a final block without it, which ends the stream.
+        let mut befores = vec![
+            &[0xf2, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00][..],
+            &[0xf3, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00, 0x00],
+        ];
+        if end == OMIT {
+            befores.push(&[0xf3, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00]);
+        }
+        for before in befores {
+            let mut decompressor =
+                MessageDecompressor::new(decompressor_options(Format::Raw, None), messages)
+                    .unwrap();
+            let mut before = before.to_vec();
+            if end == KEEP {
+                before.extend([0x00, 0x00, 0xff, 0xff]);
+            }
+            assert_eq!(
+                decompress_message(&mut decompressor, &[&before], 64).unwrap(),
+                b"Hello"
+            );
+            assert_eq!(
+                decompress_message(&mut decompressor, &[], 64),
+                expected,
+                "{end:?} {before:x?}"
+            );
+        }
     }
 }

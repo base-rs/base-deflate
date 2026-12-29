@@ -173,6 +173,8 @@ The limit is optional, since the decompressor writes only into the slices it is 
 
 A message ending with `MessageEnd::SyncFlush` must end between blocks; a message cut short inside a block returns `DecompressError::InvalidData` rather than losing its end. A raw message may also contain blocks with `BFINAL` set, padded to a byte and followed by further blocks, which RFC 7692 §7.2.1 allows: the end of a DEFLATE stream ends nothing, and the decompressor starts a new stream at the next byte, keeping its window, so a sender that ends messages with final blocks can still use context takeover. When a message's data ends exactly at the end of such a stream, the message is complete without the tail. With `MessageEnd::Finish`, each message must be one complete stream, or for gzip one or more members; data after it returns `DecompressError::InvalidData`.
 
+An empty payload is read the same after any message. With the tail omitted it is the tail alone, which begins a stored block that the message doesn't finish, so it is refused; RFC 7692 §7.2.3.6's empty fragment is a single 0x00. With the tail kept it is no data, an empty message. A message after one that ended its stream with a final block begins the next stream at once, so the tail is skipped only for a stream that ends in the message itself.
+
 ### Output growth
 
 The output is a slice the caller sizes, rather than a growable buffer the decompressor fills, because that is never more expensive and is often cheaper:

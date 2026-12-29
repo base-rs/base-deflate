@@ -2495,19 +2495,6 @@ const fn deflate_quick_overhead(x: usize) -> usize {
 /// upper bound of about 14% expansion does not seem onerous for output buffer
 /// allocation.
 pub(crate) fn bound(stream: &DeflateStream, source_len: usize) -> usize {
-    // Every bound below is less than 1.15 times the input plus a few bytes, so it can only
-    // overflow above half of `usize::MAX`, where no output can be large enough.
-    if source_len > usize::MAX / 2 {
-        return usize::MAX;
-    }
-
-    // conservative upper bound for compressed data
-    let comp_len = source_len
-        .wrapping_add(source_len.wrapping_add(7) >> 3)
-        .wrapping_add(source_len.wrapping_add(63) >> 6)
-        .wrapping_add(5);
-
-    /* compute wrapper length */
     let wrap_len = match stream.state.wrap {
         0 => {
             // raw deflate
@@ -2521,11 +2508,40 @@ pub(crate) fn bound(stream: &DeflateStream, source_len: usize) -> usize {
                 ZLIB_WRAPLEN
             }
         }
-        _ => {
+        2 => {
             // gzip wrapper
             GZIP_WRAPLEN
         }
+        _ => {
+            // A stream whose trailer is written, which zlib-ng counts as zlib's.
+            ZLIB_WRAPLEN
+        }
     };
+    bound_with_wrap_len(stream, source_len, wrap_len)
+}
+
+/// [`bound`] for a new stream with `stream`'s options, whatever `stream` has written so far.
+pub(crate) fn new_stream_bound(stream: &DeflateStream, source_len: usize) -> usize {
+    let wrap_len = match stream.state.wrap.unsigned_abs() {
+        0 => 0,
+        1 => ZLIB_WRAPLEN,
+        _ => GZIP_WRAPLEN,
+    };
+    bound_with_wrap_len(stream, source_len, wrap_len)
+}
+
+fn bound_with_wrap_len(stream: &DeflateStream, source_len: usize, wrap_len: usize) -> usize {
+    // Every bound below is less than 1.15 times the input plus a few bytes, so it can only
+    // overflow above half of `usize::MAX`, where no output can be large enough.
+    if source_len > usize::MAX / 2 {
+        return usize::MAX;
+    }
+
+    // conservative upper bound for compressed data
+    let comp_len = source_len
+        .wrapping_add(source_len.wrapping_add(7) >> 3)
+        .wrapping_add(source_len.wrapping_add(63) >> 6)
+        .wrapping_add(5);
 
     if stream.state.w_bits() != MAX_WBITS as u32 || stream.state.lit_bufsize < 1 << (8 + 6) {
         if stream.state.level == 0 {

@@ -1,6 +1,7 @@
 # SECURITY: actions from GitHub (`actions/checkout`) are pinned to release tags, as in
-# `publish.yml`; every other action, and every tool this workflow installs or downloads, is
-# pinned to a commit, version or checksum.
+# `publish.yml`; every other action, and every tool this workflow installs with cargo or
+# downloads, is pinned to a commit, version or checksum. Packages from the runner image's Ubuntu
+# archive, such as the cross compilers and qemu, are not.
 name: Test
 
 on:
@@ -119,7 +120,7 @@ jobs:
             os: ubuntu-26.04
             toolchain: nightly-2026-12-01
             packages: gcc-powerpc64-linux-gnu g++-powerpc64-linux-gnu qemu-user
-          # LSX is stable from Rust 1.102.
+          # LSX is stable from Rust 1.101.
           - target: loongarch64-unknown-linux-gnu
             os: ubuntu-26.04
             toolchain: nightly-2026-12-01

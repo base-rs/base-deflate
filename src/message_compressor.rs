@@ -60,9 +60,11 @@ impl MessageCompressor {
     /// The room that [`MessageCompressor::compress_message`] needs for a message of
     /// `input_size` bytes, whatever messages came before.
     pub fn bound(&self, input_size: usize) -> usize {
-        // The stream's bound allows for the whole sync flush that ends a stream call; an omitted
-        // tail leaves out four of its five bytes, the lengths, but not the block's header bits.
-        let bound = self.compressor.bound(input_size);
+        // A message either begins a new stream, whose header the bound counts, or continues one
+        // without a header. The stream's bound allows for the whole sync flush that ends a stream
+        // call; an omitted tail leaves out four of its five bytes, the lengths, but not the
+        // block's header bits.
+        let bound = self.compressor.new_stream_bound(input_size);
         match self.messages.end {
             MessageEnd::SyncFlush(Tail::Omit) if bound != usize::MAX => bound - 4,
             _ => bound,
@@ -103,7 +105,10 @@ impl MessageCompressor {
     /// # Panics
     ///
     /// If the second iteration yields more bytes than the first, so that `output` has less room
-    /// than the message needs. The next message then starts a new stream.
+    /// than the message needs; a panic in the input's iterator passes through too. The next
+    /// message then starts a new stream, as after [`MessageCompressor::reset`]: in zlib or gzip
+    /// with context takeover, where the new stream begins with a header, the peer's decompressor
+    /// must start again too.
     pub fn compress_message<I>(
         &mut self,
         input: I,
@@ -120,6 +125,10 @@ impl MessageCompressor {
 
     /// As [`MessageCompressor::compress_message`], into output that may be uninitialized; returns
     /// the written part of `output`.
+    ///
+    /// # Panics
+    ///
+    /// As [`MessageCompressor::compress_message`].
     pub fn compress_message_uninit<'o, I>(
         &mut self,
         input: I,

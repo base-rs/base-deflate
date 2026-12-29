@@ -386,6 +386,44 @@ fn deflate_bound_correct_basic() {
     assert_bound_correct(options, 1 << 24);
 }
 
+/// After a `Finish`, the trailer is written, and zlib-ng counts what is left of the wrapper as
+/// zlib's in either format: the bound of a new zlib stream.
+#[test]
+fn bound_after_finish_counts_a_zlib_wrapper() {
+    let zlib = CompressorOptions {
+        format: Format::Zlib,
+        ..CompressorOptions::default()
+    };
+    let new_zlib = Compressor::new(zlib).unwrap();
+    for format in [Format::Zlib, Format::Gzip] {
+        let options = CompressorOptions {
+            format,
+            ..CompressorOptions::default()
+        };
+        let mut compressor = Compressor::new(options).unwrap();
+        let mut output = vec![0; 100];
+        let progress = compressor
+            .compress(b"Hello, hello.", &mut output, Flush::Finish)
+            .unwrap();
+        assert!(progress.finished);
+        for size in [0, 1000] {
+            assert_eq!(compressor.bound(size), new_zlib.bound(size), "{format:?}");
+            if ZLIB_NG_RUNS {
+                let mut ng = NgCompressor::new(&options).unwrap();
+                assert!(
+                    Compress::compress(&mut ng, b"Hello, hello.", &mut output, Flush::Finish)
+                        .finished
+                );
+                assert_eq!(
+                    compressor.bound(size),
+                    ng.bound(size).unwrap() + 5,
+                    "{format:?}"
+                );
+            }
+        }
+    }
+}
+
 /// Sizes close to `u32::MAX`, where zlib-ng's bound, computed in a `c_ulong`, wraps on Windows;
 /// base-deflate's is in `usize` and doesn't.
 #[test]

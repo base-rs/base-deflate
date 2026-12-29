@@ -101,6 +101,12 @@ impl MessageDecompressor {
     ///
     /// As with [`Decompressor::decompress`], the bytes of `output` after `written_size` may be
     /// changed too.
+    ///
+    /// # Panics
+    ///
+    /// A panic in the fragments' iterator passes through, and leaves the stream somewhere in the
+    /// message: the decompressor then returns `InvalidData { reason: "an earlier call was
+    /// interrupted" }` until it is reset.
     pub fn decompress_message<I>(
         &mut self,
         fragments: I,
@@ -117,6 +123,10 @@ impl MessageDecompressor {
 
     /// As [`MessageDecompressor::decompress_message`], into output that may be uninitialized; the
     /// written bytes are `output[..written_size]`.
+    ///
+    /// # Panics
+    ///
+    /// As [`MessageDecompressor::decompress_message`].
     pub fn decompress_message_uninit<I>(
         &mut self,
         fragments: I,
@@ -131,15 +141,19 @@ impl MessageDecompressor {
         let mut position = match self.position.take() {
             Some(position) => position,
             None => {
-                if self.reset_pending {
-                    self.decompressor.reset();
-                }
-                self.decompressor.limit_start = self.decompressor.total_written_size();
+                self.begin_message();
                 Position::default()
             }
         };
         let mut written_size = 0;
-        match self.read(fragments, output, &mut position, &mut written_size) {
+        // Until the call returns, so that a panic in the fragments' iterator, which leaves the
+        // stream somewhere in the message, isn't taken for the start of the next one.
+        self.error = Some(DecompressError::InvalidData {
+            reason: "an earlier call was interrupted",
+        });
+        let result = self.read(fragments, output, &mut position, &mut written_size);
+        self.error = None;
+        match result {
             Ok(finished) => {
                 if finished {
                     self.reset_pending = self.messages.resets();
@@ -156,6 +170,19 @@ impl MessageDecompressor {
                 Err(error)
             }
         }
+    }
+
+    /// Readies the stream for a new message.
+    fn begin_message(&mut self) {
+        if self.reset_pending {
+            self.decompressor.reset();
+        } else if self.decompressor.is_done() && self.decompressor.options().format == Format::Raw {
+            // After a message that ended its stream with a final block, the next message begins
+            // the next stream, so that the tail is skipped only for a stream that ends in the
+            // message itself. A message that finishes resets instead.
+            self.decompressor.continue_after_end();
+        }
+        self.decompressor.limit_start = self.decompressor.total_written_size();
     }
 
     /// Reads the message from `position`, and says whether it is complete.
