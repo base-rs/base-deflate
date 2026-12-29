@@ -5,7 +5,9 @@
 //! Options and chunking chosen by the fuzzer.
 
 use arbitrary::Arbitrary;
-use base_deflate::{CompressorOptions, DecompressorOptions, Flush, Format, Strategy};
+use base_deflate::{
+    CompressorOptions, DecompressError, Decompressor, DecompressorOptions, Flush, Format, MessageDecompressor, Strategy,
+};
 
 #[derive(Debug, Clone, Copy, Arbitrary)]
 pub enum FuzzFormat {
@@ -248,5 +250,161 @@ impl Drop for NgInflater {
     fn drop(&mut self) {
         // SAFETY: the stream was initialized by `new` and is not used again.
         unsafe { libz_sys::inflateEnd(self.stream.as_mut_ptr()) };
+    }
+}
+
+/// Splits `size` bytes into pieces of the given sizes, cycling, where a 0 is an empty piece. Sizes
+/// that are all 0 give one piece.
+pub fn pieces_with_empty(sizes: &[u16], size: usize) -> Vec<core::ops::Range<usize>> {
+    if sizes.iter().all(|&piece| piece == 0) {
+        return vec![0..size];
+    }
+    let mut pieces = Vec::new();
+    let mut start = 0;
+    for &piece in sizes.iter().cycle() {
+        if start >= size {
+            break;
+        }
+        let end = (start + usize::from(piece)).min(size);
+        pieces.push(start..end);
+        start = end;
+    }
+    pieces
+}
+
+/// Output rooms of the given sizes, cycling, where a 0 is an empty room. Sizes that are all 0
+/// give rooms of 64 KiB.
+pub fn rooms(sizes: &[u16]) -> impl Iterator<Item = usize> + '_ {
+    let all_empty = sizes.iter().all(|&size| size == 0);
+    let mut index = 0;
+    core::iter::from_fn(move || {
+        let size = if all_empty {
+            1 << 16
+        } else {
+            usize::from(sizes[index % sizes.len()])
+        };
+        index += 1;
+        Some(size)
+    })
+}
+
+/// How far past a split read's output limit a whole read, with rooms of 64 KiB, goes before it
+/// stops: more than any room, so that a split read's error can't come after the whole read
+/// stopped.
+pub const WHOLE_EXTRA_SIZE: usize = 1 << 17;
+
+/// What reading an input came to.
+#[derive(Debug, PartialEq)]
+pub enum Outcome {
+    /// A message or stream that finished, with all of its output.
+    Finished(Vec<u8>),
+    /// A stream whose input ran out before it finished, with the output so far.
+    Unfinished(Vec<u8>),
+    Error(DecompressError),
+    /// Output that passed the read's output limit, so far.
+    Large(Vec<u8>),
+}
+
+impl Outcome {
+    /// Whether `self`, a split read, is what `whole` gave, a read of the input whole whose output
+    /// limit is `WHOLE_EXTRA_SIZE` larger.
+    pub fn agrees(&self, whole: &Outcome) -> bool {
+        match (self, whole) {
+            (Outcome::Large(split), Outcome::Large(whole)) => {
+                let size = split.len().min(whole.len());
+                split[..size] == whole[..size]
+            }
+            (Outcome::Large(split), Outcome::Finished(whole) | Outcome::Unfinished(whole)) => whole.starts_with(split),
+            (Outcome::Finished(split) | Outcome::Unfinished(split), Outcome::Large(whole)) => split.starts_with(whole),
+            // A call that fails returns none of its output, so the whole read's error may come
+            // after the split read stopped.
+            (Outcome::Large(_), Outcome::Error(_)) => true,
+            _ => self == whole,
+        }
+    }
+}
+
+/// Reads one message from `fragments`, with output rooms of the sizes `rooms` gives, until it
+/// finishes, fails, or passes `output_size_limit` bytes. Checks that an error stays.
+pub fn read_message(
+    decompressor: &mut MessageDecompressor,
+    fragments: &[&[u8]],
+    rooms: &mut impl Iterator<Item = usize>,
+    output_size_limit: usize,
+) -> Outcome {
+    let mut output = Vec::new();
+    loop {
+        let room = rooms.next().unwrap();
+        let start = output.len();
+        output.resize(start + room, 0);
+        match decompressor.decompress_message(fragments, &mut output[start..]) {
+            Ok(progress) => {
+                assert!(progress.written_size <= room);
+                output.truncate(start + progress.written_size);
+                if progress.finished {
+                    return Outcome::Finished(output);
+                }
+                // An unfinished call has filled its room.
+                assert_eq!(progress.written_size, room);
+                if output.len() > output_size_limit {
+                    return Outcome::Large(output);
+                }
+            }
+            Err(error) => {
+                assert_eq!(decompressor.decompress_message(fragments, &mut [0; 8]), Err(error));
+                return Outcome::Error(error);
+            }
+        }
+    }
+}
+
+/// Reads a stream from `chunks`, one call or more for each, then with no input until the output
+/// stops, with output rooms of the sizes `rooms` gives, until it fails or passes
+/// `output_size_limit` bytes. Checks that an error stays.
+pub fn read_stream(
+    decompressor: &mut Decompressor,
+    chunks: &[&[u8]],
+    rooms: &mut impl Iterator<Item = usize>,
+    output_size_limit: usize,
+) -> Outcome {
+    let mut output = Vec::new();
+    let mut finished = false;
+    let mut stalled_count = 0;
+    for &chunk in chunks.iter().chain([&[][..]].iter()) {
+        let mut rest = chunk;
+        loop {
+            let room = rooms.next().unwrap();
+            let start = output.len();
+            output.resize(start + room, 0);
+            match decompressor.decompress(rest, &mut output[start..]) {
+                Ok(progress) => {
+                    assert!(progress.written_size <= room && progress.read_size <= rest.len());
+                    output.truncate(start + progress.written_size);
+                    rest = &rest[progress.read_size..];
+                    finished = progress.finished;
+                    if output.len() > output_size_limit {
+                        return Outcome::Large(output);
+                    }
+                    // Room left over means the call wrote all it could. A call may read nothing
+                    // as it moves to the stream's end, but not again and again.
+                    if room > 0 && progress.written_size < room {
+                        if rest.is_empty() {
+                            break;
+                        }
+                        stalled_count = if progress.read_size == 0 { stalled_count + 1 } else { 0 };
+                        assert!(stalled_count < 3, "calls with input and room read nothing: {rest:x?}");
+                    }
+                }
+                Err(error) => {
+                    assert_eq!(decompressor.decompress(rest, &mut [0; 8]), Err(error));
+                    return Outcome::Error(error);
+                }
+            }
+        }
+    }
+    if finished {
+        Outcome::Finished(output)
+    } else {
+        Outcome::Unfinished(output)
     }
 }

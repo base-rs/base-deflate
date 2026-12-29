@@ -198,6 +198,9 @@ pub(crate) struct State<'a> {
     /// log base 2 of requested window size
     wbits: u8,
 
+    /// The fixed distance codes for the window, from `DISTFIX_BY_WINDOW`.
+    fixed_dist_codes: &'static [Code; 32],
+
     /// bitflag
     ///
     /// - bit 0 true if zlib
@@ -316,6 +319,7 @@ impl<'a> State<'a> {
             dist_table: Table::default(),
 
             wbits: 0,
+            fixed_dist_codes: &self::inffixed_tbl::DISTFIX,
             offset: 0,
             extra: 0,
             back: 0,
@@ -366,7 +370,7 @@ impl<'a> State<'a> {
 
     fn dist_table_ref(&self) -> &[Code] {
         match self.dist_table.codes {
-            Codes::Fixed => &self::inffixed_tbl::DISTFIX,
+            Codes::Fixed => self.fixed_dist_codes,
             Codes::Built => &self.dist_codes,
         }
     }
@@ -440,7 +444,7 @@ impl State<'_> {
         };
 
         let dist_table = match self.dist_table.codes {
-            Codes::Fixed => &self::inffixed_tbl::DISTFIX[..],
+            Codes::Fixed => &self.fixed_dist_codes[..],
             Codes::Built => &self.dist_codes,
         };
 
@@ -603,7 +607,7 @@ impl State<'_> {
                         if here.op & 64 != 0 {
                             restore!();
                             self.mode = Mode::Bad;
-                            return ControlFlow::Break(self.bad("invalid distance code\0"));
+                            return ControlFlow::Break(self.bad(invalid_distance_reason(here)));
                         }
 
                         self.offset = here.val as usize;
@@ -1180,7 +1184,7 @@ impl State<'_> {
 
                         if here.op & 64 != 0 {
                             mode = Mode::Bad;
-                            break 'label self.bad("invalid distance code\0");
+                            break 'label self.bad(invalid_distance_reason(here));
                         }
 
                         self.offset = here.val as usize;
@@ -1414,7 +1418,9 @@ impl State<'_> {
                         self.next = used;
 
                         let InflateTable::Success { root, used } = inflate_table(
-                            CodeType::Dists,
+                            CodeType::Dists {
+                                window_bits: self.wbits,
+                            },
                             &self.lens[self.nlen..][..self.ndist],
                             &mut self.dist_codes,
                             9,
@@ -1493,6 +1499,17 @@ impl State<'_> {
     fn inflate_leave(&mut self, return_code: ReturnCode) -> ReturnCode {
         // actual logic is in `inflate` itself
         return_code
+    }
+}
+
+/// Why an invalid distance code is refused: one whose distances all go back further than the
+/// window, which RFC 1951 §3.2 makes invalid, or one that is never valid.
+#[cold]
+fn invalid_distance_reason(here: Code) -> &'static str {
+    if here.val == inftrees::TOO_FAR_BACK {
+        "invalid distance too far back\0"
+    } else {
+        "invalid distance code\0"
     }
 }
 
@@ -1725,7 +1742,7 @@ unsafe fn inflate_fast_help_impl<const FEATURES: usize>(state: &mut State, _star
                         here = dcode[(here.val + bit_reader.bits(op as usize) as u16) as usize];
                         continue 'dodist;
                     } else {
-                        bad = Some("invalid distance code\0");
+                        bad = Some(invalid_distance_reason(here));
                         state.mode = Mode::Bad;
                         break 'outer;
                     }
@@ -1887,6 +1904,7 @@ unsafe fn init_in(
     state.total_allocation_size = total_allocation_size;
     state.wrap = wrap;
     state.wbits = window_bits;
+    state.fixed_dist_codes = &self::inffixed_tbl::DISTFIX_BY_WINDOW[usize::from(window_bits) - 9];
 
     // SAFETY: `allocs.state_pos` is inside the allocation, aligned to 64 bytes and apart from the
     // window, with room for a `State`.

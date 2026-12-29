@@ -2,14 +2,15 @@
 // Copyright, 2026, by Samuel Williams.
 
 //! Decompresses arbitrary input in arbitrary pieces, and checks every call against zlib-ng's,
-//! made with the same pieces.
+//! made with the same pieces. Also checks that, under an arbitrary size limit, arbitrary pieces
+//! and rooms, empty ones included, give the same result as the input whole into ample room.
 
 #![no_main]
 
 mod common;
 
 use arbitrary::Arbitrary;
-use base_deflate::{DecompressError, Decompressor, Format};
+use base_deflate::{DecompressError, Decompressor, DecompressorOptions, Format};
 use libfuzzer_sys::fuzz_target;
 
 #[derive(Debug, Arbitrary)]
@@ -18,13 +19,44 @@ struct Input<'a> {
     data: &'a [u8],
     input_sizes: Vec<u16>,
     output_sizes: Vec<u16>,
+    size_limit: Option<u16>,
 }
 
 /// Output beyond this is not compared, to keep each run fast.
 const OUTPUT_SIZE_LIMIT: usize = 1 << 20;
 
+/// Output beyond this is compared only as far as both reads got, when a split read is compared
+/// with a whole one.
+const SPLIT_OUTPUT_SIZE_LIMIT: usize = 1 << 16;
+
 fuzz_target!(|input: Input| {
     let options = input.options.decompressor();
+
+    let limited = DecompressorOptions {
+        size_limit: input.size_limit.map(u64::from),
+        ..options
+    };
+    let chunks: Vec<&[u8]> = common::pieces_with_empty(&input.input_sizes, input.data.len())
+        .into_iter()
+        .map(|range| &input.data[range])
+        .collect();
+    let split = common::read_stream(
+        &mut Decompressor::new(limited).unwrap(),
+        &chunks,
+        &mut common::rooms(&input.output_sizes),
+        SPLIT_OUTPUT_SIZE_LIMIT,
+    );
+    let whole = common::read_stream(
+        &mut Decompressor::new(limited).unwrap(),
+        &[input.data],
+        &mut common::rooms(&[]),
+        SPLIT_OUTPUT_SIZE_LIMIT + common::WHOLE_EXTRA_SIZE,
+    );
+    assert!(
+        split.agrees(&whole),
+        "{limited:?} {chunks:x?}\nsplit {split:x?}\nwhole {whole:x?}"
+    );
+
     let mut decompressor = Decompressor::new(options).unwrap();
     let window_bits = i32::from(options.window_bits);
     let mut ng = common::NgInflater::new(match options.format {
@@ -61,6 +93,11 @@ fuzz_target!(|input: Input| {
                 }
                 // base-deflate doesn't check checksums under `cfg(fuzzing)`.
                 (_, libz_sys::Z_DATA_ERROR) if expected.message.contains("incorrect data check") => return,
+                // The one difference: RFC 1951 §3.2 forbids a distance that goes back further than
+                // the window, and base-deflate refuses one wherever it is, while zlib-ng refuses
+                // it only if the bytes are no longer in the call's output, if at all. Until then
+                // the two agree, so zlib-ng's result in this call, error or not, comes after it.
+                (Err(DecompressError::InvalidData { reason: "invalid distance too far back" }), _) => return,
                 (Err(DecompressError::InvalidData { reason }), libz_sys::Z_DATA_ERROR) => {
                     assert_eq!(reason, expected.message);
                     return;

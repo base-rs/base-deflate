@@ -19,8 +19,8 @@ use base_deflate::{
     OptionsError, Progress,
 };
 use support::{
-    Code, Failure, NgCompressor, NgGzipHeader, ZLIB_NG_RUNS, compress, compress_with,
-    compressed_text, decompress, decompress_with, input_text, same_decompression,
+    Code, Failure, NgCompressor, NgDecompressor, NgGzipHeader, ZLIB_NG_RUNS, compress,
+    compress_with, compressed_text, decompress, decompress_with, input_text, same_decompression,
 };
 
 const ISSUE_109: &[u8] = include_bytes!("data/issue-109.gz");
@@ -1397,19 +1397,32 @@ fn inflate_new_valid_inputs() {
     }
 }
 
-/// A gzip decompressor with a 9-bit window refuses a stream that refers back further.
+/// A gzip decompressor with a 9-bit window refuses a stream that refers back further. base-deflate
+/// refuses the first distance past the window, which RFC 1951 §3.2 makes invalid; zlib-ng only one
+/// that goes back further than the bytes it still holds, so it refuses later, after more output.
 #[test]
 #[cfg_attr(miri, ignore = "slow")]
 fn gzip_inflate_rejects_distance_beyond_configured_window() {
     let input = compressed_text(Format::Gzip, 15);
-    let output = same_decompression(Format::Gzip, 9, |decompressor| {
-        decompress_with(decompressor, &input, 256)
-    });
-    assert_eq!(
-        output.failure,
-        Some(Failure::InvalidData("invalid distance too far back".into()))
-    );
+    let options = DecompressorOptions {
+        format: Format::Gzip,
+        window_bits: 9,
+        size_limit: None,
+    };
+    let output = decompress_with(&mut Decompressor::new(options).unwrap(), &input, 256);
+    let too_far_back = Some(Failure::InvalidData("invalid distance too far back".into()));
+    assert_eq!(output.failure, too_far_back);
     assert!(!output.finished);
+    if ZLIB_NG_RUNS {
+        let ng = decompress_with(
+            &mut NgDecompressor::new(Format::Gzip, 9).unwrap(),
+            &input,
+            256,
+        );
+        assert_eq!(ng.failure, too_far_back);
+        assert!(ng.output.len() > output.output.len());
+        assert!(ng.output.starts_with(&output.output));
+    }
 }
 
 /// Upstream's runs with window bits 0, the window in the header, which the options can't express;

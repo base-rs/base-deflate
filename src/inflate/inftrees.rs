@@ -15,8 +15,15 @@ use crate::{Code, ENOUGH_DISTS, ENOUGH_LENS};
 pub(crate) enum CodeType {
     Codes,
     Lens,
-    Dists,
+    /// Distance codes, for a window of `1 << window_bits` bytes, from 9 to 15.
+    Dists {
+        window_bits: u8,
+    },
 }
+
+/// The `val` of a distance code's entry that is invalid because all of its distances go back
+/// further than the window; other invalid entries have 0.
+pub(crate) const TOO_FAR_BACK: u16 = u16::MAX;
 
 const MAX_BITS: usize = 15;
 
@@ -39,6 +46,34 @@ const DBASE: [u16; 32] = [
 const DEXT: [u8; 32] = [
     16, 16, 16, 16, 17, 17, 18, 18, 19, 19, 20, 20, 21, 21, 22, 22, 23, 23, 24, 24, 25, 25, 26, 26,
     27, 27, 28, 28, 29, 29, 64, 64,
+];
+
+/// The bases and extra bits of the distance codes for a window of `1 << window_bits` bytes.
+///
+/// Each pair of codes from code 2 on ends at a power of two, code `2 * window_bits - 1` at the
+/// window's size, so every distance of the codes after it goes back further than the window, which
+/// RFC 1951 §3.2 makes invalid. They are invalid here, as codes 30 and 31 always are, so that a
+/// stream that uses one is refused whatever room each call has, at no cost to the decoding loop.
+const fn distance_codes(window_bits: u8) -> ([u16; 32], [u8; 32]) {
+    let (mut base, mut extra) = (DBASE, DEXT);
+    let mut code = 2 * window_bits as usize;
+    while code < 30 {
+        base[code] = TOO_FAR_BACK;
+        extra[code] = 64;
+        code += 1;
+    }
+    (base, extra)
+}
+
+/// `distance_codes` for each window, from 9 bits to 15.
+const DISTANCE_CODES: [([u16; 32], [u8; 32]); 7] = [
+    distance_codes(9),
+    distance_codes(10),
+    distance_codes(11),
+    distance_codes(12),
+    distance_codes(13),
+    distance_codes(14),
+    distance_codes(15),
 ];
 
 #[repr(i32)]
@@ -119,7 +154,10 @@ pub(crate) fn inflate_table(
     let (base, extra, match_) = match codetype {
         CodeType::Codes => (&[] as &[_], &[] as &[_], 20),
         CodeType::Lens => (&LBASE[..], &LEXT[..], 257),
-        CodeType::Dists => (&DBASE[..], &DEXT[..], 0),
+        CodeType::Dists { window_bits } => {
+            let (base, extra) = &DISTANCE_CODES[usize::from(window_bits) - 9];
+            (&base[..], &extra[..], 0)
+        }
     };
 
     let mut used = 1 << root;
@@ -129,7 +167,7 @@ pub(crate) fn inflate_table(
         return InflateTable::EnoughIsNotEnough;
     }
 
-    if matches!(codetype, CodeType::Dists) && used > ENOUGH_DISTS {
+    if matches!(codetype, CodeType::Dists { .. }) && used > ENOUGH_DISTS {
         return InflateTable::EnoughIsNotEnough;
     }
 
@@ -223,7 +261,7 @@ pub(crate) fn inflate_table(
                 return InflateTable::EnoughIsNotEnough;
             }
 
-            if matches!(codetype, CodeType::Dists) && used > ENOUGH_DISTS {
+            if matches!(codetype, CodeType::Dists { .. }) && used > ENOUGH_DISTS {
                 return InflateTable::EnoughIsNotEnough;
             }
 
@@ -271,12 +309,24 @@ mod test {
 
         let mut next = table;
         let bits = 15;
-        let ret = inflate_table(CodeType::Dists, &lens[..16], &mut next, bits, &mut work);
+        let ret = inflate_table(
+            CodeType::Dists { window_bits: 15 },
+            &lens[..16],
+            &mut next,
+            bits,
+            &mut work,
+        );
         assert_eq!(ret, InflateTable::EnoughIsNotEnough);
 
         let mut next = table;
         let bits = 1;
-        let ret = inflate_table(CodeType::Dists, &lens[..16], &mut next, bits, &mut work);
+        let ret = inflate_table(
+            CodeType::Dists { window_bits: 15 },
+            &lens[..16],
+            &mut next,
+            bits,
+            &mut work,
+        );
         assert_eq!(ret, InflateTable::EnoughIsNotEnough);
 
         // Likewise for a literal/length table, larger than `ENOUGH_LENS`: a 15-bit root table,
@@ -331,7 +381,7 @@ mod test {
         assert_eq!(generated, crate::inflate::inffixed_tbl::LENFIX);
     }
 
-    fn build_fixed_distance_table(work: &mut [u16]) -> [Code; 32] {
+    fn build_fixed_distance_table(window_bits: u8, work: &mut [u16]) -> [Code; 32] {
         let mut lens = [0; 288];
 
         let mut sym = 0;
@@ -342,7 +392,13 @@ mod test {
 
         let mut next = [Code::default(); 32];
         let bits = 5;
-        inflate_table(CodeType::Dists, &lens[..32], &mut next, bits, work);
+        inflate_table(
+            CodeType::Dists { window_bits },
+            &lens[..32],
+            &mut next,
+            bits,
+            work,
+        );
 
         next
     }
@@ -350,8 +406,41 @@ mod test {
     #[test]
     fn generate_fixed_distance_table() {
         let mut work = [0; 512];
-        let generated = build_fixed_distance_table(&mut work);
+        for window_bits in 9..=15 {
+            // `distfix` runs at compile time for the stored tables, and here at run time too, so
+            // that it is checked against `inflate_table`, and the stored tables against it.
+            let generated = build_fixed_distance_table(window_bits, &mut work);
+            let expected = crate::inflate::inffixed_tbl::distfix(window_bits);
+            assert_eq!(generated, expected, "{window_bits}");
+            let stored =
+                &crate::inflate::inffixed_tbl::DISTFIX_BY_WINDOW[usize::from(window_bits) - 9];
+            assert_eq!(stored, &expected, "{window_bits}");
+        }
+        assert_eq!(
+            crate::inflate::inffixed_tbl::DISTFIX_BY_WINDOW[6],
+            crate::inflate::inffixed_tbl::DISTFIX
+        );
+    }
 
-        assert_eq!(generated, crate::inflate::inffixed_tbl::DISTFIX);
+    #[test]
+    fn distance_codes_past_the_window_are_invalid() {
+        // A code's distances go back no further than the window, or all of them do.
+        for window_bits in 9..=15u8 {
+            // At run time as well as for the stored tables, which must be the same.
+            let (base, extra) = &distance_codes(window_bits);
+            assert_eq!(
+                &DISTANCE_CODES[usize::from(window_bits) - 9],
+                &(*base, *extra)
+            );
+            for code in 0..30 {
+                let last = DBASE[code] as usize + (1 << (DEXT[code] - 16)) - 1;
+                if last <= 1 << window_bits {
+                    assert_eq!((base[code], extra[code]), (DBASE[code], DEXT[code]));
+                } else {
+                    assert!(DBASE[code] as usize > 1 << window_bits);
+                    assert_eq!((base[code], extra[code]), (TOO_FAR_BACK, 64));
+                }
+            }
+        }
     }
 }

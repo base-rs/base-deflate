@@ -7,6 +7,8 @@
 
 use crate::Code;
 
+use super::inftrees::TOO_FAR_BACK;
+
 const fn code(op: u8, bits: u8, val: u16) -> Code {
     Code { op, bits, val }
 }
@@ -560,6 +562,30 @@ pub(crate) const DISTFIX: [Code; 32] = [
     code(22, 5, 193),
     code(64, 5, 0),
 ];
+
+/// `DISTFIX` for each window, from 9 bits to 15, with the codes whose distances all go back
+/// further than the window invalid, as `inflate_table` makes them.
+pub(crate) const DISTFIX_BY_WINDOW: [[Code; 32]; 7] = [
+    distfix(9),
+    distfix(10),
+    distfix(11),
+    distfix(12),
+    distfix(13),
+    distfix(14),
+    distfix(15),
+];
+
+pub(crate) const fn distfix(window_bits: u8) -> [Code; 32] {
+    let mut table = DISTFIX;
+    let mut index = 0;
+    while index < table.len() {
+        if table[index].op & 64 == 0 && table[index].val as usize > 1 << window_bits {
+            table[index] = code(64, 5, TOO_FAR_BACK);
+        }
+        index += 1;
+    }
+    table
+}
 
 #[cfg(test)]
 mod test {

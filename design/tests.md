@@ -4,13 +4,14 @@ The integration tests are zlib-rs's `test-libz-rs-sys` suite, ported from zlib's
 
 | File | Tests | What |
 |---|---|---|
-| `tests/deflate.rs` | 54 | Compression, compared with zlib-ng byte for byte. |
+| `tests/deflate.rs` | 55 | Compression, compared with zlib-ng byte for byte. |
 | `tests/inflate.rs` | 95 | Decompression, compared with zlib-ng call by call. |
 | `tests/end_to_end.rs` | 3 | Every option, with zlib-ng on either side. |
 | `tests/zlib_ng_cve.rs` | 3 | zlib-ng's regression inputs. |
 | `tests/deflate_paths.rs` | 9 | Added for coverage: compression paths the port leaves out, compared with zlib-ng. |
 | `tests/inflate_paths.rs` | 6 | Added for coverage: decompression paths the port leaves out, on hand-built streams, compared with zlib-ng. |
-| `tests/messages.rs` | 20 | Added: the message layer, for WebSocket's and RFC 8879's framings, at every fragment and output split, with size limits, compared with zlib-ng. |
+| `tests/messages.rs` | 26 | Added: the message layer, for WebSocket's and RFC 8879's framings, at every fragment and output split, with size limits, compared with zlib-ng. |
+| `tests/splits.rs` | 5 | Added: the decompressors give the same result at every split of their input and output room, empty rooms included, as reading the input whole, for valid and invalid input and under size limits. See [splits](interface.md#splits). |
 | `tests/http.rs` | 3 | Added: `Content-Encoding: deflate`, `Format::detect_deflate_body` against zlib decompressors. |
 | `tests/interface.rs` | 7 | Added: the interface's own behaviour, errors, `Debug`, options and the calls' edge cases. |
 | `tests/support/mod.rs` | | zlib-ng behind a safe interface shaped like base-deflate's, and the shared helpers. |
@@ -53,6 +54,8 @@ assert_eq!(Compressor::new(options).unwrap().bound(4294967289), 4464836616); // 
 ```
 
 **Flushes that fill the output.** When a flush call returns with no room left, zlib-ng can't tell whether the flush is done, and on the next call writes another empty stored block (or, for a partial flush, another empty fixed block); `Compressor` knows, says `finished`, and writes nothing more. So flushes into small output are compared with zlib-ng given all the room it needs, where the output doesn't depend on the room (`flushes_into_small_output_match_zlib_ng`).
+
+**Distances beyond a small window.** base-deflate refuses a distance longer than the window wherever it comes, as RFC 1951 §3.2 requires (see [window](interface.md#window)); zlib-ng, like zlib without `INFLATE_STRICT`, refuses it only when the bytes it refers to are no longer in the call's output. So with a window under 32 KiB, zlib-ng may read further into such a stream, or all of it. `gzip_inflate_rejects_distance_beyond_configured_window` (`inflate.rs`) checks that both refuse a stream compressed with a 32 KiB window when given 9 bits, base-deflate first, and that zlib-ng's output begins with base-deflate's; the `decompress` fuzz target compares the two up to such a distance.
 
 **`total_in` at `Z_NEED_DICT`.** zlib-ng returns `Z_NEED_DICT` before it counts the zlib header in `total_in`; `Decompressor::total_read_size` counts the 6 bytes it read.
 
@@ -185,6 +188,8 @@ CI runs under Miri, with Stacked Borrows and again with Tree Borrows:
 
 The tests marked `slow` or `too slow` are mostly the exhaustive ones, which run every level, every split of a message or every byte of a file, and whose code faster tests reach too.
 
+`tests/splits.rs` runs under Miri with a sample instead: one split, one room schedule and one size limit for each input, one content, two variants of it, and 9-bit windows except in `streams_read_alike_at_every_split`, which keeps the default 15 bits. Miri checks the memory safety of resuming there, and the native run checks the property in full. Its slowest test, `messages_read_alike_at_every_split`, takes 103 seconds under Tree Borrows and 87 under Stacked Borrows, and the file about 190 and 160.
+
 A test is marked `slow` when it takes more than two minutes of wall time alone, under either model. Miri's own clock doesn't decide it, because it counts the same work under both models: Tree Borrows costs wall time that the clock doesn't show. `gzip_name_and_comment_in_pieces` is marked for that reason, at 533 seconds under Tree Borrows, on a busier machine, against 18 under Stacked Borrows. To measure, with the host's clock and one test at a time:
 
 ```sh
@@ -226,14 +231,28 @@ cargo +nightly-2026-12-01 fuzz run round_trip -- -max_total_time=3600
 
 | Job | What |
 |---|---|
-| `test` | Formatting, clippy, the interface documentation and its examples, then every test under Intel's Software Development Emulator with `-future`, a CPU model with every x86-64 feature, with the coverage gate of 100% of source regions. |
+| `test` | Formatting, clippy, the interface documentation and its examples, then the test binaries under Intel's Software Development Emulator with `-future`, a CPU model with every x86-64 feature, and the doctests natively, with the coverage gate of 100% of source regions. |
 | `platforms` | clippy and the tests on macOS and Windows. |
 | `architectures` | clippy and the tests for aarch64 and i686 natively, for s390x, powerpc64le, powerpc64, loongarch64 and big-endian aarch64 under qemu, and for wasm32-wasip1 with SIMD under wasmtime. |
 | `miri` | The unit tests, again with every x86-64 SIMD feature enabled at compile time, and the integration tests below, under Stacked Borrows and Tree Borrows. |
 | `fuzz` | Each fuzz target for 30 seconds. |
 | `minimum-rust`, `license`, `releases` | The declared Rust version builds; the licence files and headers; the release notes aren't edited by hand. |
 
+**Inlining into generic code.** Coverage sometimes loses the counts of a function that is always inlined into a generic function's instantiations compiled in another crate: with `MessageDecompressor::read` generic over the fragments, the 22 regions of `feed`, which it inlined, were counted as never run, though the tests run them. Which builds lose them changes with unrelated edits elsewhere in the crate and with the toolchain: at one commit Rust 1.101.0 lost them and `nightly-2026-12-01` counted them, and after edits that didn't touch `feed`, the reverse. It shows only with every target built, not with one test binary alone. The dev profile's `opt-level = 1`, which inflate's tail calls need, isn't the cause: `opt-level = 0` lost the same regions and took 475 seconds instead of about 330.
+
+So a function that a generic function, or an `#[inline]` one, reaches through `#[inline(always)]` is inlined only outside coverage builds:
+
+```text
+#[cfg_attr(not(coverage), inline(always))]
+#[cfg_attr(coverage, inline(never))]
+fn feed(/* ... */) { /* ... */ }
+```
+
+cargo-llvm-cov, which `cargo bake test:coverage` runs, sets `cfg(coverage)`, and `Cargo.toml` declares it to `check-cfg`. In a coverage build the function is then compiled once, in the crate, and counted there; every other build keeps the inlining, so the code that is measured and shipped is unchanged, no region is excluded, and every branch must still run. Today `feed` is the only such function: the message types' generic functions call nothing else marked for inlining, and the engine's `#[inline(always)]` functions are reached only from code compiled in the crate.
+
 **Why the emulator.** The SIMD paths are chosen at run time from the CPU, so without it the coverage of the x86-64 paths would depend on the runner's CPU, and GitHub's runners don't all have AVX-512 or VPCLMULQDQ (see [SIMD](simd.md)). Using the emulator means accepting Intel's licence, and the user decided to try it: "Sure at least lets try it" (29 December 2026). It is a trial: if it is too slow for every pull request, the coverage job moves to the merge queue, and if it proves impractical otherwise, through flaky downloads or a problem in its licence, the decision goes back to the coordinator.
+
+**The doctests run natively.** Under the emulator they stopped in every run, while the test binaries ran. Of the ways past that, the user chose to run the test binaries under the emulator and the doctests natively (30 December 2026). Cargo gives its runner, `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER`, the doctests too, so the job's runner is a script that runs a binary under the emulator when it is under `target/`, where cargo builds the test binaries, and otherwise natively, as for rustdoc's doctests in a temporary directory. Bake's coverage task runs the doctests with `cargo test --doc`, without coverage, since cargo-llvm-cov can't measure them on stable Rust, so where they run doesn't change the gate. The job prints the runner's CPU model and whether it has AVX-512, which shows the gate counting the AVX-512 paths on a CPU without them.
 
 ## Test data
 

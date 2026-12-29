@@ -105,10 +105,10 @@ impl MessageCompressor {
     /// # Panics
     ///
     /// If the second iteration yields more bytes than the first, so that `output` has less room
-    /// than the message needs; a panic in the input's iterator, in either pass, passes through
-    /// too. The next message then starts a new stream, as after [`MessageCompressor::reset`]: in
-    /// zlib or gzip with context takeover, where the new stream begins with a header, the peer's
-    /// decompressor must start again too.
+    /// than the message needs; a panic in the input's iterator or pieces, in either pass, passes
+    /// through too. The next message then starts a new stream, as after
+    /// [`MessageCompressor::reset`]: in zlib or gzip with context takeover, where the new stream
+    /// begins with a header, the peer's decompressor must start again too.
     pub fn compress_message<I>(
         &mut self,
         input: I,
@@ -138,8 +138,8 @@ impl MessageCompressor {
         I: IntoIterator<Item: AsRef<[u8]>, IntoIter: Clone>,
     {
         let pieces = input.into_iter();
-        // A panic in the input's iterator in either pass starts the next message on a new
-        // stream, so that what the caller must do after one doesn't depend on when it came.
+        // A panic in the input's iterator or pieces in either pass starts the next message on a
+        // new stream, so that what the caller must do after one doesn't depend on when it came.
         let reset_pending = core::mem::replace(&mut self.reset_pending, true);
         // A total too large for `usize` needs more room than any output has, as does its
         // saturated sum.

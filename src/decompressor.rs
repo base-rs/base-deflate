@@ -14,6 +14,10 @@ use crate::{
 ///
 /// `new` makes the decompressor's one allocation, with a window of `1 << window_bits` bytes; no
 /// later call allocates.
+///
+/// For any input, valid or not, and any size limit, the result doesn't depend on how the input is
+/// divided into calls or how the output room is given, empty rooms included: the same bytes are
+/// written, and the stream finishes, runs out of input or fails with the same error.
 pub struct Decompressor {
     stream: InflateStream<'static>,
     options: DecompressorOptions,
@@ -153,11 +157,16 @@ impl Decompressor {
         let mut progress = self.decompress_unlimited(input, output)?;
         if limited && progress.written_size == output.len() && !progress.finished {
             let mut probe = [MaybeUninit::uninit()];
-            let more = self.decompress_unlimited(&input[progress.read_size..], &mut probe)?;
-            if more.written_size != 0 {
+            let written_size = self.total_written_size();
+            let more = self.decompress_unlimited(&input[progress.read_size..], &mut probe);
+            // A byte past the limit passes it, whatever the input after it holds, so that the
+            // error doesn't depend on how much of that input this call has. The engine counts
+            // what it writes even in a call that fails.
+            if self.total_written_size() != written_size {
                 self.limit_passed = true;
                 return Err(DecompressError::SizeLimit);
             }
+            let more = more?;
             progress.read_size += more.read_size;
             progress.finished = more.finished;
         }

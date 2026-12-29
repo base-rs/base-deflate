@@ -14,6 +14,10 @@ use crate::{
 ///
 /// It is a [`Decompressor`] that reads messages: `new` makes the one allocation, and no later call
 /// allocates. The options' `size_limit` applies to each message.
+///
+/// For any message, valid or not, and any size limit, the result doesn't depend on how the message
+/// is divided into fragments or how the output room is given, empty rooms included: the same bytes
+/// are written, and the message finishes or fails with the same error.
 #[derive(Debug)]
 pub struct MessageDecompressor {
     decompressor: Decompressor,
@@ -104,9 +108,9 @@ impl MessageDecompressor {
     ///
     /// # Panics
     ///
-    /// A panic in the fragments' iterator passes through, and leaves the stream somewhere in the
-    /// message: the decompressor is then poisoned, and returns [`DecompressError::Poisoned`] until
-    /// it is reset.
+    /// A panic during the call, such as in the fragments' iterator or a fragment's `as_ref`, passes
+    /// through, and leaves the stream somewhere in the message: the decompressor is then poisoned,
+    /// and returns [`DecompressError::Poisoned`] until it is reset.
     pub fn decompress_message<I>(
         &mut self,
         fragments: I,
@@ -146,8 +150,9 @@ impl MessageDecompressor {
             }
         };
         let mut written_size = 0;
-        // Until the call returns, so that a panic in the fragments' iterator, which leaves the
-        // stream somewhere in the message, isn't taken for the start of the next one.
+        // Until the call returns, so that a panic during it, such as in the fragments' iterator,
+        // which leaves the stream somewhere in the message, isn't taken for the start of the next
+        // one.
         self.error = Some(DecompressError::Poisoned);
         let result = self.read(fragments, output, &mut position, &mut written_size);
         self.error = None;
@@ -184,11 +189,6 @@ impl MessageDecompressor {
     }
 
     /// Reads the message from `position`, and says whether it is complete.
-    ///
-    /// Only the iteration is generic: the work is in functions compiled once, in this crate, for
-    /// every kind of fragments. That keeps each instantiation small, and keeps the engine's
-    /// inlined calls, such as [`MessageDecompressor::feed`], counted by coverage, which loses
-    /// what it inlines into an instantiation compiled elsewhere.
     fn read<I>(
         &mut self,
         fragments: I,
@@ -199,48 +199,26 @@ impl MessageDecompressor {
     where
         I: IntoIterator<Item: AsRef<[u8]>>,
     {
-        if !position.read {
+        if position.read {
+            // Only output is left, which the engine writes with no more input.
+            self.feed(&[], output, written_size)?;
+        } else {
             for (index, fragment) in fragments
                 .into_iter()
                 .enumerate()
                 .skip(position.fragment_index)
             {
-                if !self.read_fragment(fragment.as_ref(), output, position, written_size)? {
+                let fragment = fragment.as_ref();
+                let data = fragment.get(position.fragment_offset..).unwrap_or_default();
+                let read_size = self.feed(data, output, written_size)?;
+                if read_size < data.len() {
+                    position.fragment_offset += read_size;
                     return Ok(false);
                 }
                 position.fragment_index = index + 1;
                 position.fragment_offset = 0;
             }
-        }
-        self.end_message(output, position, written_size)
-    }
 
-    /// Reads the rest of `fragment` from `position`, and says whether all of it was read.
-    fn read_fragment(
-        &mut self,
-        fragment: &[u8],
-        output: &mut [MaybeUninit<u8>],
-        position: &mut Position,
-        written_size: &mut usize,
-    ) -> Result<bool, DecompressError> {
-        let data = fragment.get(position.fragment_offset..).unwrap_or_default();
-        let read_size = self.feed(data, output, written_size)?;
-        position.fragment_offset += read_size;
-        Ok(read_size == data.len())
-    }
-
-    /// Reads the tail after the fragments, or writes output held from it, and says whether the
-    /// message is complete.
-    fn end_message(
-        &mut self,
-        output: &mut [MaybeUninit<u8>],
-        position: &mut Position,
-        written_size: &mut usize,
-    ) -> Result<bool, DecompressError> {
-        if position.read {
-            // Only output is left, which the engine writes with no more input.
-            self.feed(&[], output, written_size)?;
-        } else {
             if self.messages.end == MessageEnd::SyncFlush(Tail::Omit) {
                 // A message whose data ends at the end of a stream, with a final block, is
                 // complete without the tail, which would otherwise begin a new stream. The stream
@@ -257,7 +235,12 @@ impl MessageDecompressor {
                         .decompressor
                         .decompress_uninit(tail, &mut output[*written_size..])?;
                     *written_size += progress.written_size;
-                    if progress.read_size == 0 && self.decompressor.is_done() {
+                    // Skipped only if the stream ended before any of the tail was read, in this
+                    // call or an earlier one that ran out of room.
+                    if position.tail_offset == 0
+                        && progress.read_size == 0
+                        && self.decompressor.is_done()
+                    {
                         position.tail_offset = SYNC_FLUSH_TAIL.len();
                     } else {
                         // A stream may also end inside the tail, after which the rest of it begins
@@ -295,7 +278,10 @@ impl MessageDecompressor {
 
     /// Decompresses `data` into the rest of `output`, and returns the bytes of it read, all of
     /// them unless `output` filled first.
-    #[inline(always)]
+    ///
+    /// Inlined into `read`'s instantiations, except in coverage builds; see `design/tests.md`.
+    #[cfg_attr(not(coverage), inline(always))]
+    #[cfg_attr(coverage, inline(never))]
     fn feed(
         &mut self,
         mut data: &[u8],

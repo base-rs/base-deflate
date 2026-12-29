@@ -5,7 +5,8 @@
 //! with and without context takeover, then decompresses them from arbitrary fragments into
 //! arbitrary output sizes under an arbitrary size limit, and checks that zlib-ng reads the same
 //! messages. Arbitrary bytes are also decompressed as a message, which must fail cleanly or
-//! succeed within the limit.
+//! succeed within the limit, and give the same result from arbitrary fragments into arbitrary
+//! rooms, empty ones included, as from one fragment into ample room.
 
 #![no_main]
 
@@ -39,6 +40,9 @@ struct Input<'a> {
 }
 
 const TAIL: [u8; 4] = [0x00, 0x00, 0xff, 0xff];
+
+/// Output of arbitrary bytes beyond this is compared only as far as both reads got.
+const JUNK_OUTPUT_SIZE_LIMIT: usize = 1 << 16;
 
 /// Decompresses one message from `fragments` into outputs of the sizes `outputs` gives.
 fn decompress_message(
@@ -158,27 +162,28 @@ fuzz_target!(|input: Input| {
         assert_eq!(progress.code, expected, "zlib-ng: {}", progress.message);
     }
 
-    // Arbitrary bytes, as a message from a peer: an error, or output within the limit.
+    // Arbitrary bytes, as a message from a peer: an error, or output within the limit, read alike
+    // from any fragments into any rooms, empty ones included, as from one fragment into ample
+    // room.
+    let fragments: Vec<&[u8]> = common::pieces_with_empty(&input.fragment_sizes, input.junk.len())
+        .into_iter()
+        .map(|range| &input.junk[range])
+        .collect();
     let mut decompressor = MessageDecompressor::new(decompressor_options, messages).unwrap();
-    let fragments: Vec<&[u8]> =
-        common::pieces(&input.fragment_sizes, input.junk.len()).map(|range| &input.junk[range]).collect();
-    let mut outputs = common::output_sizes(&input.output_sizes).take(1 << 12);
-    let mut written_size = 0u64;
-    for size in &mut outputs {
-        let mut output = vec![0; size];
-        match decompressor.decompress_message(&fragments, &mut output) {
-            Ok(progress) => {
-                written_size += progress.written_size as u64;
-                assert!(size_limit.is_none_or(|limit| written_size <= limit));
-                if progress.finished {
-                    break;
-                }
-                assert_eq!(progress.written_size, size);
-            }
-            Err(error) => {
-                assert_eq!(decompressor.decompress_message(&fragments, &mut output), Err(error));
-                break;
-            }
-        }
+    let mut rooms = common::rooms(&input.output_sizes);
+    let split = common::read_message(&mut decompressor, &fragments, &mut rooms, JUNK_OUTPUT_SIZE_LIMIT);
+    if let common::Outcome::Finished(output) | common::Outcome::Large(output) = &split {
+        assert!(size_limit.is_none_or(|limit| output.len() as u64 <= limit));
     }
+    let mut decompressor = MessageDecompressor::new(decompressor_options, messages).unwrap();
+    let whole = common::read_message(
+        &mut decompressor,
+        &[input.junk],
+        &mut common::rooms(&[]),
+        JUNK_OUTPUT_SIZE_LIMIT + common::WHOLE_EXTRA_SIZE,
+    );
+    assert!(
+        split.agrees(&whole),
+        "{fragments:x?}\nsplit {split:x?}\nwhole {whole:x?}"
+    );
 });

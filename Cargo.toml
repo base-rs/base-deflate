@@ -14,7 +14,7 @@ include = ["src/**", "tests/**", "design/**", "Cargo.toml", "readme.md", "licens
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)", "cfg(zlib_debug)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)", "cfg(zlib_debug)", "cfg(coverage)"] }
 
 [lints.clippy]
 undocumented_unsafe_blocks = "deny"

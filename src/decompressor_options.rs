@@ -12,9 +12,9 @@ use crate::OptionsError;
 pub struct DecompressorOptions {
     /// The container. Default: [`Format::Zlib`].
     pub format: Format,
-    /// The window, `1 << window_bits` bytes, the furthest back a stream may refer across calls:
-    /// 8 to 15, where 8 runs as 9, since zlib before 1.2.9 compressed a raw stream asked for 8
-    /// with 9. Default: 15.
+    /// The window, `1 << window_bits` bytes, the furthest back a stream may refer: a distance
+    /// beyond it is refused, whatever the room. 8 to 15, where 8 runs as 9, since zlib before
+    /// 1.2.9 compressed a raw stream asked for 8 with 9. Default: 15.
     pub window_bits: u8,
     /// The most output a stream may have, from `new` or the last reset, or with a
     /// [`MessageDecompressor`](crate::MessageDecompressor) a message: past it, decompressing returns

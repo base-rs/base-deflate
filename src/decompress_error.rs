@@ -25,7 +25,8 @@ pub enum DecompressError {
     /// The output would pass the options' `size_limit`; nothing past it was written. The stream
     /// or message can't go on, and the decompressor returns this until it is reset.
     SizeLimit,
-    /// An earlier call panicked partway through a message, in the fragments' iterator, and left
+    /// An earlier call panicked partway through a message, such as in the fragments' iterator or a
+    /// fragment's `as_ref`, and left
     /// the stream at an unknown point in it, as a panic poisons a `std::sync::Mutex`: the
     /// [`MessageDecompressor`](crate::MessageDecompressor) returns this until it is reset. The
     /// input is not at fault.
