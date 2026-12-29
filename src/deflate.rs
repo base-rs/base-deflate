@@ -1277,7 +1277,7 @@ pub(crate) fn read_buf_window(stream: &mut DeflateStream, offset: usize, size: u
         unsafe { window.copy_and_initialize(offset..offset + len, stream.next_in) };
 
         let data = &stream.state.window.filled()[offset..][..len];
-        stream.adler = adler32(stream.adler as u32, data) as _;
+        stream.adler = adler32(stream.adler, data);
     } else {
         let window = &mut stream.state.window;
         // SAFETY: len is bounded by avail_in, so this copy is in bounds.
@@ -2424,8 +2424,9 @@ const fn deflate_quick_overhead(x: usize) -> usize {
         .wrapping_mul(DEFLATE_QUICK_LIT_MAX_BITS - 8)
         .wrapping_add(7);
 
-    // imitate zlib-ng rounding behavior (on windows, c_ulong is 32 bits)
-    (sum as core::ffi::c_ulong >> 3) as usize
+    // zlib-ng computes this in a `c_ulong`, which is 32 bits on Windows and so wraps there for
+    // inputs of 4 GiB and more; a Rust caller's sizes are `usize`.
+    sum >> 3
 }
 
 /// For the default windowBits of 15 and memLevel of 8, this function returns
@@ -2444,13 +2445,16 @@ const fn deflate_quick_overhead(x: usize) -> usize {
 /// upper bound of about 14% expansion does not seem onerous for output buffer
 /// allocation.
 pub(crate) fn bound(stream: &DeflateStream, source_len: usize) -> usize {
-    // on windows, c_ulong is only a 32-bit integer
-    let mask = core::ffi::c_ulong::MAX as usize;
+    // Every bound below is less than 1.15 times the input plus a few bytes, so it can only
+    // overflow above half of `usize::MAX`, where no output can be large enough.
+    if source_len > usize::MAX / 2 {
+        return usize::MAX;
+    }
 
     // conservative upper bound for compressed data
     let comp_len = source_len
-        .wrapping_add((source_len.wrapping_add(7) & mask) >> 3)
-        .wrapping_add((source_len.wrapping_add(63) & mask) >> 6)
+        .wrapping_add(source_len.wrapping_add(7) >> 3)
+        .wrapping_add(source_len.wrapping_add(63) >> 6)
         .wrapping_add(5);
 
     /* compute wrapper length */

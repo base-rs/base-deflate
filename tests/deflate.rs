@@ -383,16 +383,43 @@ fn deflate_bound_correct_basic() {
     assert_bound_correct(options, 1 << 24);
 }
 
-/// Sizes close to `u32::MAX`, where a 32-bit `c_ulong` would overflow.
+/// Sizes close to `u32::MAX`, where zlib-ng's bound, computed in a `c_ulong`, wraps on Windows;
+/// base-deflate's is in `usize` and doesn't.
 #[test]
+#[cfg(target_pointer_width = "64")]
 fn deflate_bound_correct_windows() {
     let filtered = options(Format::Raw, 9, 13, 5, Strategy::Filtered);
-    assert_bound_correct(filtered, 4294967233);
+    if cfg!(windows) {
+        let bound = Compressor::new(filtered).unwrap().bound(4294967233);
+        assert_eq!(
+            bound,
+            4294967233 + (4294967240 >> 3) + (4294967296 >> 6) + 5 + 5
+        );
+    } else {
+        assert_bound_correct(filtered, 4294967233);
+    }
 
     // Memory level 5, so stock zlib's stored-block bound rather than zlib-ng's.
     let huffman = options(Format::Zlib, 0, 15, 5, Strategy::HuffmanOnly);
     let compressor = Compressor::new(huffman).unwrap();
     assert_eq!(compressor.bound(4294967289), 4464836616);
+}
+
+/// No input is too large for a bound: above half of `usize::MAX`, where a bound could overflow,
+/// it is `usize::MAX`, which no output can have.
+#[test]
+fn bound_saturates() {
+    for level in [0, 1, 6] {
+        let compressor = Compressor::new(CompressorOptions {
+            level,
+            ..CompressorOptions::default()
+        })
+        .unwrap();
+        assert_eq!(compressor.bound(usize::MAX), usize::MAX);
+        assert_eq!(compressor.bound(usize::MAX / 2 + 1), usize::MAX);
+        let bound = compressor.bound(usize::MAX / 2);
+        assert!(bound > usize::MAX / 2 && bound < usize::MAX, "{bound}");
+    }
 }
 
 /// Upstream's `test_compress_bound` and `test_compress_bound_windows`, for the one-shot

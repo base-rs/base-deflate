@@ -71,6 +71,14 @@ pub use tail::Tail;
 #[doc = include_str!("../design/interface.md")]
 mod interface_design {}
 
+#[cfg(doctest)]
+#[doc = include_str!("../design/http.md")]
+mod http_design {}
+
+#[cfg(doctest)]
+#[doc = include_str!("../design/tests.md")]
+mod tests_design {}
+
 /// 256-byte LZ77 window
 pub(crate) const MIN_WBITS: i32 = 8;
 /// 32 KiB LZ77 window

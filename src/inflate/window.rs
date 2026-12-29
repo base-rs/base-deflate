@@ -58,14 +58,6 @@ impl<'a> Window<'a> {
         self.buf.is_empty()
     }
 
-    /// The size of the underlying buffer. For inflate, use `size` instead. This function is used
-    /// in `inflateBack` which does not consider the padding.
-    #[cfg(test)]
-    pub fn buffer_size(&self) -> usize {
-        assert!(self.buf.len().is_power_of_two());
-        self.buf.len()
-    }
-
     pub fn size(&self) -> usize {
         self.size
     }

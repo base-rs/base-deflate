@@ -61,7 +61,7 @@ impl MessageCompressor {
         // tail leaves out four of its five bytes, the lengths, but not the block's header bits.
         let bound = self.compressor.bound(input_size);
         match self.messages.end {
-            MessageEnd::SyncFlush(Tail::Omit) => bound - 4,
+            MessageEnd::SyncFlush(Tail::Omit) if bound != usize::MAX => bound - 4,
             _ => bound,
         }
     }
@@ -121,10 +121,12 @@ impl MessageCompressor {
         I: IntoIterator<Item: AsRef<[u8]>, IntoIter: Clone>,
     {
         let pieces = input.into_iter();
-        let input_size = pieces
-            .clone()
-            .try_fold(0usize, |size, piece| size.checked_add(piece.as_ref().len()));
-        let needed_size = input_size.map_or(usize::MAX, |size| self.bound(size));
+        // A total too large for `usize` needs more room than any output has, as does its
+        // saturated sum.
+        let input_size = pieces.clone().fold(0usize, |size, piece| {
+            size.saturating_add(piece.as_ref().len())
+        });
+        let needed_size = self.bound(input_size);
         if output.len() < needed_size {
             return Err(CompressError::OutputTooSmall { needed_size });
         }

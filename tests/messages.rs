@@ -1,0 +1,1040 @@
+//! The message types: round trips at every fragment and output split, each way a message can end,
+//! context takeover, final blocks, size limits, bounds, errors and zlib-ng's view of the bytes.
+
+mod support;
+
+use base_deflate::{
+    CompressError, Compressor, CompressorOptions, DecompressError, DecompressorOptions, Flush,
+    Format, MessageCompressor, MessageDecompressor, MessageEnd, Messages, OptionsError, Tail,
+};
+use support::{Code, NgCompressor, NgDecompressor};
+
+const OMIT: MessageEnd = MessageEnd::SyncFlush(Tail::Omit);
+const KEEP: MessageEnd = MessageEnd::SyncFlush(Tail::Keep);
+
+/// Bytes that don't compress.
+fn random(size: usize, mut state: u64) -> Vec<u8> {
+    (0..size)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as u8
+        })
+        .collect()
+}
+
+/// Messages of each kind: short, empty, repetitive, structured and incompressible, several of
+/// which refer to earlier ones under context takeover.
+fn corpus() -> Vec<Vec<u8>> {
+    let json: Vec<u8> = (0..60)
+        .flat_map(|index| {
+            format!("{{\"id\":{index},\"name\":\"item {index}\",\"ok\":true}},").into_bytes()
+        })
+        .collect();
+    vec![
+        b"Hello, hello, hello!".to_vec(),
+        Vec::new(),
+        json.clone(),
+        random(3000, 0x2545_f491_4f6c_dd1d),
+        b"Hello again, hello again, hello!".to_vec(),
+        json,
+        vec![b'a'; 1000],
+    ]
+}
+
+/// The formats and message ends to test, with and without context takeover where it applies.
+fn framings() -> Vec<(Format, Messages)> {
+    let mut framings = Vec::new();
+    for context_takeover in [true, false] {
+        framings.push((
+            Format::Raw,
+            Messages {
+                end: OMIT,
+                context_takeover,
+            },
+        ));
+        for format in [Format::Raw, Format::Zlib, Format::Gzip] {
+            framings.push((
+                format,
+                Messages {
+                    end: KEEP,
+                    context_takeover,
+                },
+            ));
+        }
+    }
+    for format in [Format::Raw, Format::Zlib, Format::Gzip] {
+        framings.push((
+            format,
+            Messages {
+                end: MessageEnd::Finish,
+                context_takeover: false,
+            },
+        ));
+    }
+    framings
+}
+
+fn compressor_options(format: Format) -> CompressorOptions {
+    CompressorOptions {
+        format,
+        window_bits: 12,
+        memory_level: 5,
+        hash_bits: Some(14),
+        ..CompressorOptions::default()
+    }
+}
+
+fn decompressor_options(format: Format, size_limit: Option<u64>) -> DecompressorOptions {
+    DecompressorOptions {
+        format,
+        window_bits: 12,
+        size_limit,
+    }
+}
+
+fn compress_all(format: Format, messages: Messages, corpus: &[Vec<u8>]) -> Vec<Vec<u8>> {
+    let mut compressor = MessageCompressor::new(compressor_options(format), messages).unwrap();
+    corpus
+        .iter()
+        .map(|message| {
+            let mut payload = vec![0; compressor.bound(message.len())];
+            let size = compressor
+                .compress_message([message], &mut payload)
+                .unwrap();
+            payload.truncate(size);
+            payload
+        })
+        .collect()
+}
+
+/// Decompresses one message from `fragments`, growing the output `step` bytes at a time.
+fn decompress_message(
+    decompressor: &mut MessageDecompressor,
+    fragments: &[&[u8]],
+    step: usize,
+) -> Result<Vec<u8>, DecompressError> {
+    let mut output = Vec::new();
+    let mut written_size = 0;
+    loop {
+        output.resize(written_size + step, 0);
+        let progress = decompressor.decompress_message(fragments, &mut output[written_size..])?;
+        written_size += progress.written_size;
+        if progress.finished {
+            output.truncate(written_size);
+            return Ok(output);
+        }
+        // A message that isn't finished has filled its output.
+        assert_eq!(progress.written_size, step);
+    }
+}
+
+#[test]
+fn round_trips_at_every_fragment_split() {
+    let corpus = corpus();
+    for (format, messages) in framings() {
+        let payloads = compress_all(format, messages, &corpus);
+        // Every split of each message into two fragments, with every message before it read whole,
+        // so that context takeover follows the split message.
+        for (index, payload) in payloads.iter().enumerate() {
+            for split in 0..=payload.len() {
+                let mut decompressor =
+                    MessageDecompressor::new(decompressor_options(format, None), messages).unwrap();
+                for (before, expected) in payloads[..index].iter().zip(&corpus) {
+                    assert_eq!(
+                        &decompress_message(&mut decompressor, &[before], 1 << 16).unwrap(),
+                        expected
+                    );
+                }
+                let (first, second) = payload.split_at(split);
+                let output =
+                    decompress_message(&mut decompressor, &[first, second], 1 << 16).unwrap();
+                assert_eq!(
+                    output, corpus[index],
+                    "{format:?} {messages:?} message {index} split {split}"
+                );
+            }
+        }
+        // One-byte fragments throughout, and an empty fragment between each.
+        let mut decompressor =
+            MessageDecompressor::new(decompressor_options(format, None), messages).unwrap();
+        for (payload, expected) in payloads.iter().zip(&corpus) {
+            let fragments: Vec<&[u8]> =
+                payload.chunks(1).flat_map(|byte| [byte, &[][..]]).collect();
+            assert_eq!(
+                &decompress_message(&mut decompressor, &fragments, 1 << 16).unwrap(),
+                expected
+            );
+        }
+    }
+}
+
+#[test]
+fn round_trips_at_every_output_split() {
+    let corpus = corpus();
+    for (format, messages) in framings() {
+        let payloads = compress_all(format, messages, &corpus);
+        for step in [1, 2, 3, 7, 64, 1000] {
+            let mut decompressor =
+                MessageDecompressor::new(decompressor_options(format, None), messages).unwrap();
+            for (payload, expected) in payloads.iter().zip(&corpus) {
+                let fragments: Vec<&[u8]> = payload.chunks(5).collect();
+                let output = decompress_message(&mut decompressor, &fragments, step).unwrap();
+                assert_eq!(&output, expected, "{format:?} {messages:?} step {step}");
+            }
+        }
+        // Output of exactly the message's size, which the decompressor can't tell is enough until
+        // it is asked again.
+        let mut decompressor =
+            MessageDecompressor::new(decompressor_options(format, None), messages).unwrap();
+        for (payload, expected) in payloads.iter().zip(&corpus) {
+            let mut output = vec![0; expected.len()];
+            let mut progress = decompressor
+                .decompress_message([payload], &mut output)
+                .unwrap();
+            assert_eq!(progress.written_size, expected.len());
+            if !progress.finished {
+                progress = decompressor.decompress_message([payload], &mut []).unwrap();
+                assert_eq!(progress.written_size, 0);
+            }
+            assert!(progress.finished);
+            assert_eq!(&output, expected);
+        }
+    }
+}
+
+#[test]
+fn messages_are_input_in_pieces() {
+    let corpus = corpus();
+    let messages = Messages {
+        end: OMIT,
+        context_takeover: true,
+    };
+    let whole = compress_all(Format::Raw, messages, &corpus);
+    let mut compressor = MessageCompressor::new(compressor_options(Format::Raw), messages).unwrap();
+    let mut decompressor =
+        MessageDecompressor::new(decompressor_options(Format::Raw, None), messages).unwrap();
+    for (message, expected) in corpus.iter().zip(&whole) {
+        let pieces: Vec<&[u8]> = message.chunks(100).collect();
+        let mut payload = vec![0; compressor.bound(message.len())];
+        let size = compressor.compress_message(&pieces, &mut payload).unwrap();
+        // A message in one piece compresses as it does whole; in more, to a message that may
+        // differ in its bytes but not in what it decompresses to.
+        if pieces.len() <= 1 {
+            assert_eq!(&payload[..size], &expected[..]);
+        }
+        assert_eq!(
+            &decompress_message(&mut decompressor, &[&payload[..size]], 1 << 16).unwrap(),
+            message
+        );
+    }
+    // No pieces at all is an empty message.
+    let mut payload = [0; 8];
+    let size = compressor
+        .compress_message::<[&[u8]; 0]>([], &mut payload)
+        .unwrap();
+    assert_eq!(&payload[..size], [0x00]);
+}
+
+#[test]
+fn an_empty_message_is_one_byte() {
+    // RFC 7692 §7.2.3.6: an empty message compresses to a single 0x00, its tail omitted.
+    for context_takeover in [true, false] {
+        let messages = Messages {
+            end: OMIT,
+            context_takeover,
+        };
+        let mut compressor =
+            MessageCompressor::new(compressor_options(Format::Raw), messages).unwrap();
+        let mut decompressor =
+            MessageDecompressor::new(decompressor_options(Format::Raw, None), messages).unwrap();
+        for _ in 0..3 {
+            let mut payload = [0xaa; 8];
+            let size = compressor.compress_message([b""], &mut payload).unwrap();
+            assert_eq!(&payload[..size], [0x00]);
+            let progress = decompressor
+                .decompress_message([&payload[..size]], &mut [])
+                .unwrap();
+            assert!(progress.finished);
+            assert_eq!(progress.written_size, 0);
+        }
+        // An empty message kept whole is the whole sync flush.
+        let mut compressor = MessageCompressor::new(
+            compressor_options(Format::Raw),
+            Messages {
+                end: KEEP,
+                context_takeover,
+            },
+        )
+        .unwrap();
+        let mut payload = vec![0; compressor.bound(0)];
+        for _ in 0..2 {
+            let size = compressor.compress_message([b""], &mut payload).unwrap();
+            assert_eq!(&payload[..size], [0x00, 0x00, 0x00, 0xff, 0xff]);
+        }
+    }
+}
+
+#[test]
+fn context_takeover_refers_to_earlier_messages() {
+    let message = b"The quick brown fox jumps over the lazy dog, again and again.";
+    let sizes = |context_takeover| {
+        compress_all(
+            Format::Raw,
+            Messages {
+                end: OMIT,
+                context_takeover,
+            },
+            &[message.to_vec(), message.to_vec()],
+        )
+        .iter()
+        .map(Vec::len)
+        .collect::<Vec<_>>()
+    };
+    let with = sizes(true);
+    let without = sizes(false);
+    // The second message is a reference to the first with context takeover, and compressed afresh
+    // without it.
+    assert!(with[1] < 10, "{with:?}");
+    assert_eq!(without[0], without[1]);
+    assert_eq!(with[0], without[0]);
+
+    // Without context takeover, every message decompresses alone.
+    let payloads = compress_all(
+        Format::Raw,
+        Messages {
+            end: OMIT,
+            context_takeover: false,
+        },
+        &corpus(),
+    );
+    for (payload, expected) in payloads.iter().zip(corpus()).rev() {
+        let mut decompressor = MessageDecompressor::new(
+            decompressor_options(Format::Raw, None),
+            Messages {
+                end: OMIT,
+                context_takeover: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            decompress_message(&mut decompressor, &[payload], 1 << 16).unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn a_broadcast_resets_first() {
+    let messages = Messages {
+        end: OMIT,
+        context_takeover: true,
+    };
+    let mut compressor = MessageCompressor::new(compressor_options(Format::Raw), messages).unwrap();
+    let message = b"Hello, hello, hello, hello!";
+    let mut payload = vec![0; compressor.bound(message.len())];
+    compressor
+        .compress_message([message], &mut payload)
+        .unwrap();
+    let allocation_size = compressor.allocation_size();
+
+    // After a reset, the next message refers to nothing before it, so a fresh decompressor reads
+    // it, and the reset allocated nothing.
+    compressor.reset();
+    let size = compressor
+        .compress_message([message], &mut payload)
+        .unwrap();
+    assert_eq!(compressor.allocation_size(), allocation_size);
+    let mut decompressor =
+        MessageDecompressor::new(decompressor_options(Format::Raw, None), messages).unwrap();
+    assert_eq!(
+        decompress_message(&mut decompressor, &[&payload[..size]], 64).unwrap(),
+        message
+    );
+}
+
+/// A stream that ends with a final block, raw, compressed by a stream compressor; with
+/// `dictionary`, it may refer to the dictionary as context takeover would to earlier messages.
+fn final_block_stream(message: &[u8], dictionary: &[u8]) -> Vec<u8> {
+    let mut compressor = Compressor::new(compressor_options(Format::Raw)).unwrap();
+    if !dictionary.is_empty() {
+        compressor.set_dictionary(dictionary).unwrap();
+    }
+    let mut output = vec![0; compressor.bound(message.len())];
+    let progress = compressor
+        .compress(message, &mut output, Flush::Finish)
+        .unwrap();
+    assert!(progress.finished);
+    output.truncate(progress.written_size);
+    output
+}
+
+#[test]
+fn final_blocks_keep_the_window() {
+    // RFC 7692 §7.2.3.4: a sender may end a message with a final block, which needs no tail, and
+    // may still refer to it from the next message.
+    let first = b"Hello, hello, hello, final block!";
+    let second = b"Hello, hello, hello, final block! Once more.";
+    let payloads = [
+        final_block_stream(first, b""),
+        final_block_stream(second, first),
+    ];
+    for step in [1, 64] {
+        let messages = Messages {
+            end: OMIT,
+            context_takeover: true,
+        };
+        let mut decompressor =
+            MessageDecompressor::new(decompressor_options(Format::Raw, None), messages).unwrap();
+        assert_eq!(
+            decompress_message(&mut decompressor, &[&payloads[0]], step).unwrap(),
+            first
+        );
+        // Split inside it too.
+        let (a, b) = payloads[1].split_at(3);
+        assert_eq!(
+            decompress_message(&mut decompressor, &[a, b], step).unwrap(),
+            second
+        );
+    }
+
+    // A final block followed, within one message, by further blocks: a new stream at the next
+    // byte, ended by a sync flush whose tail is omitted.
+    let mut compressor = Compressor::new(compressor_options(Format::Raw)).unwrap();
+    compressor.set_dictionary(first).unwrap();
+    let mut rest = vec![0; 256];
+    let progress = compressor
+        .compress(b" And after it.", &mut rest, Flush::Sync)
+        .unwrap();
+    rest.truncate(progress.written_size);
+    assert!(rest.ends_with(&[0x00, 0x00, 0xff, 0xff]));
+    rest.truncate(rest.len() - 4);
+    let message = [payloads[0].clone(), rest].concat();
+    for messages in [
+        Messages {
+            end: OMIT,
+            context_takeover: true,
+        },
+        Messages {
+            end: OMIT,
+            context_takeover: false,
+        },
+    ] {
+        let mut decompressor =
+            MessageDecompressor::new(decompressor_options(Format::Raw, None), messages).unwrap();
+        assert_eq!(
+            decompress_message(&mut decompressor, &[&message], 5).unwrap(),
+            [&first[..], b" And after it."].concat()
+        );
+    }
+}
+
+#[test]
+fn zlib_ng_reads_the_messages() {
+    let corpus = corpus();
+    for (format, messages) in framings() {
+        let payloads = compress_all(format, messages, &corpus);
+        let mut decompressor = NgDecompressor::new(format, 12).unwrap();
+        for (payload, expected) in payloads.iter().zip(&corpus) {
+            if messages.end == MessageEnd::Finish || !messages.context_takeover {
+                decompressor.reset();
+            }
+            // zlib-ng sees the omitted tail only when it is given.
+            let input = if messages.end == OMIT {
+                assert!(!payload.ends_with(&[0x00, 0x00, 0xff, 0xff]) || payload.len() == 5);
+                [&payload[..], &[0x00, 0x00, 0xff, 0xff]].concat()
+            } else {
+                payload.clone()
+            };
+            let mut output = vec![0; expected.len() + 1];
+            let progress = decompressor.inflate(&input, &mut output);
+            assert_eq!(progress.read_size, input.len(), "{format:?} {messages:?}");
+            assert_eq!(
+                &output[..progress.written_size],
+                &expected[..],
+                "{format:?} {messages:?}"
+            );
+            let code = if messages.end == MessageEnd::Finish {
+                Code::StreamEnd
+            } else {
+                Code::Ok
+            };
+            if !(expected.is_empty() && messages.end != MessageEnd::Finish) {
+                assert_eq!(progress.code, code, "{format:?} {messages:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn messages_from_zlib_ng_decompress() {
+    // zlib-ng's sync flushes, with the tail stripped as RFC 7692 says.
+    let corpus = corpus();
+    for context_takeover in [true, false] {
+        let options = compressor_options(Format::Raw);
+        let mut compressor = NgCompressor::new(&options).unwrap();
+        let messages = Messages {
+            end: OMIT,
+            context_takeover,
+        };
+        let mut decompressor =
+            MessageDecompressor::new(decompressor_options(Format::Raw, None), messages).unwrap();
+        // zlib, and so zlib-ng, writes nothing for a sync flush with no input after another, so
+        // the empty message is left out.
+        for message in corpus.iter().filter(|message| !message.is_empty()) {
+            if !context_takeover {
+                compressor.reset();
+            }
+            let mut payload = vec![0; message.len() * 2 + 64];
+            let progress = compressor.deflate(message, &mut payload, Flush::Sync);
+            assert_eq!(progress.read_size, message.len());
+            payload.truncate(progress.written_size);
+            assert!(payload.ends_with(&[0x00, 0x00, 0xff, 0xff]));
+            payload.truncate(payload.len() - 4);
+            let fragments: Vec<&[u8]> = payload.chunks(3).collect();
+            assert_eq!(
+                &decompress_message(&mut decompressor, &fragments, 100).unwrap(),
+                message
+            );
+        }
+    }
+}
+
+#[test]
+fn certificates_compress_as_rfc_8879_says() {
+    // TLS certificate compression: one zlib stream per certificate, and a decompressor bounded by
+    // the declared uncompressed length.
+    let certificate = [random(600, 7), b"CN=example.com, O=Example".repeat(20)].concat();
+    let messages = Messages {
+        end: MessageEnd::Finish,
+        context_takeover: false,
+    };
+    let mut compressor = MessageCompressor::new(
+        CompressorOptions {
+            format: Format::Zlib,
+            ..CompressorOptions::default()
+        },
+        messages,
+    )
+    .unwrap();
+    let mut compressed = vec![0; compressor.bound(certificate.len())];
+    let size = compressor
+        .compress_message([&certificate], &mut compressed)
+        .unwrap();
+    compressed.truncate(size);
+    let declared = certificate.len() as u64;
+    for size_limit in [declared, declared - 1] {
+        let mut decompressor = MessageDecompressor::new(
+            DecompressorOptions {
+                size_limit: Some(size_limit),
+                ..DecompressorOptions::default()
+            },
+            messages,
+        )
+        .unwrap();
+        let mut output = vec![0; certificate.len()];
+        let result = decompressor.decompress_message([&compressed], &mut output);
+        if size_limit == declared {
+            let progress = result.unwrap();
+            assert!(progress.finished);
+            assert_eq!(output, certificate);
+        } else {
+            assert_eq!(result, Err(DecompressError::SizeLimit));
+        }
+    }
+}
+
+#[test]
+fn size_limits_stop_bombs() {
+    // 32 MiB of zeros compresses to about 32 KiB.
+    let bomb = vec![0u8; 32 << 20];
+    let messages = Messages {
+        end: OMIT,
+        context_takeover: true,
+    };
+    let mut compressor = MessageCompressor::new(
+        CompressorOptions {
+            format: Format::Raw,
+            ..CompressorOptions::default()
+        },
+        messages,
+    )
+    .unwrap();
+    let mut payload = vec![0; compressor.bound(bomb.len())];
+    let size = compressor.compress_message([&bomb], &mut payload).unwrap();
+    payload.truncate(size);
+    assert!(size < 64 << 10);
+
+    let size_limit = 1 << 20;
+    let options = DecompressorOptions {
+        format: Format::Raw,
+        size_limit: Some(size_limit),
+        ..DecompressorOptions::default()
+    };
+    // Into one large output: nothing is written past the limit.
+    let mut decompressor = MessageDecompressor::new(options, messages).unwrap();
+    let mut output = vec![0xaa; 2 << 20];
+    assert_eq!(
+        decompressor.decompress_message([&payload], &mut output),
+        Err(DecompressError::SizeLimit)
+    );
+    assert!(output[..size_limit as usize].iter().all(|&byte| byte == 0));
+    assert!(
+        output[size_limit as usize..]
+            .iter()
+            .all(|&byte| byte == 0xaa)
+    );
+    // The error stays until a reset.
+    assert_eq!(
+        decompressor.decompress_message([b"\x00"], &mut output),
+        Err(DecompressError::SizeLimit)
+    );
+    decompressor.reset();
+    assert_eq!(
+        decompress_message(&mut decompressor, &[b"\x00"], 1).unwrap(),
+        b""
+    );
+
+    // Into output that grows: it grows to the limit and no further.
+    let mut decompressor = MessageDecompressor::new(options, messages).unwrap();
+    assert_eq!(
+        decompress_message(&mut decompressor, &[&payload], 4096),
+        Err(DecompressError::SizeLimit)
+    );
+
+    // Messages of exactly the limit decompress, since the limit counts per message.
+    let exact = vec![b'x'; size_limit as usize];
+    compressor.reset();
+    let mut decompressor = MessageDecompressor::new(options, messages).unwrap();
+    for _ in 0..3 {
+        let mut payload = vec![0; compressor.bound(exact.len())];
+        let size = compressor.compress_message([&exact], &mut payload).unwrap();
+        assert_eq!(
+            decompress_message(&mut decompressor, &[&payload[..size]], 1 << 16).unwrap(),
+            exact
+        );
+    }
+}
+
+#[test]
+fn stream_size_limits_count_the_stream() {
+    let data = random(5000, 11);
+    let mut compressor = Compressor::new(CompressorOptions::default()).unwrap();
+    let mut compressed = vec![0; compressor.bound(data.len())];
+    let progress = compressor
+        .compress(&data, &mut compressed, Flush::Finish)
+        .unwrap();
+    compressed.truncate(progress.written_size);
+    for (size_limit, step) in [(5000, 5000), (5000, 7), (4999, 5000), (4999, 7), (0, 1)] {
+        let mut decompressor = base_deflate::Decompressor::new(DecompressorOptions {
+            size_limit: Some(size_limit),
+            ..DecompressorOptions::default()
+        })
+        .unwrap();
+        let mut output = vec![0xaa; 6000];
+        let mut written_size = 0;
+        let mut input = &compressed[..];
+        let result = loop {
+            let end = (written_size + step).min(output.len());
+            match decompressor.decompress(input, &mut output[written_size..end]) {
+                Ok(progress) => {
+                    input = &input[progress.read_size..];
+                    written_size += progress.written_size;
+                    if progress.finished {
+                        break Ok(());
+                    }
+                }
+                Err(error) => break Err(error),
+            }
+        };
+        if size_limit == 5000 {
+            assert_eq!(result, Ok(()));
+            assert_eq!(&output[..written_size], data);
+        } else {
+            // The call that passes the limit writes up to it, and nothing beyond.
+            assert_eq!(result, Err(DecompressError::SizeLimit));
+            let size_limit = size_limit as usize;
+            assert_eq!(&output[..size_limit], &data[..size_limit]);
+            assert!(output[size_limit..].iter().all(|&byte| byte == 0xaa));
+            assert_eq!(
+                decompressor.decompress(&[], &mut output),
+                Err(DecompressError::SizeLimit)
+            );
+        }
+    }
+}
+
+#[test]
+fn bound_holds_for_every_message() {
+    // Each message is new incompressible data, so that context takeover finds nothing in earlier
+    // ones, which is the case the bound has to cover.
+    let size_limit = 20_000;
+    let mut seed = 3;
+    let mut largest_slack = 0;
+    for (format, messages) in framings() {
+        for level in [0, 1, 6, 9] {
+            for (window_bits, memory_level) in [(9, 1), (12, 5), (15, 8), (15, 9)] {
+                let options = CompressorOptions {
+                    format,
+                    level,
+                    window_bits,
+                    memory_level,
+                    ..CompressorOptions::default()
+                };
+                let mut compressor = MessageCompressor::new(options, messages).unwrap();
+                for size in [0, 1, 300, size_limit, 300, size_limit] {
+                    seed += 1;
+                    let input = random(size, seed);
+                    let bound = compressor.bound(size);
+                    let mut output = vec![0; bound];
+                    // One byte short is refused before anything is read.
+                    if bound > 0 {
+                        assert_eq!(
+                            compressor.compress_message([&input[..size]], &mut output[..bound - 1]),
+                            Err(CompressError::OutputTooSmall { needed_size: bound })
+                        );
+                    }
+                    let written_size = compressor
+                        .compress_message([&input[..size]], &mut output)
+                        .unwrap();
+                    if size == size_limit {
+                        largest_slack = largest_slack.max(bound - written_size);
+                    }
+                }
+            }
+        }
+    }
+    // The bound leaves over no more than the engine's: zlib-ng's eighth for a nine-bit literal
+    // per byte, or with a small window or memory level stock zlib's eighth and sixty-fourth.
+    assert!(
+        largest_slack <= size_limit / 8 + size_limit / 64 + 64,
+        "{largest_slack}"
+    );
+}
+
+#[test]
+fn too_small_output_changes_nothing() {
+    let messages = Messages {
+        end: OMIT,
+        context_takeover: true,
+    };
+    let corpus = corpus();
+    let expected = compress_all(Format::Raw, messages, &corpus);
+    let mut compressor = MessageCompressor::new(compressor_options(Format::Raw), messages).unwrap();
+    for (message, expected) in corpus.iter().zip(&expected) {
+        let mut output = vec![0; compressor.bound(message.len())];
+        let needed_size = output.len();
+        assert_eq!(
+            compressor.compress_message([message], &mut output[..needed_size - 1]),
+            Err(CompressError::OutputTooSmall { needed_size })
+        );
+        let size = compressor.compress_message([message], &mut output).unwrap();
+        assert_eq!(&output[..size], &expected[..]);
+    }
+    // No message is too large for a bound, even with its tail omitted.
+    let stream = Compressor::new(compressor_options(Format::Raw)).unwrap();
+    assert_eq!(compressor.bound(usize::MAX), usize::MAX);
+    assert_eq!(
+        compressor.bound(usize::MAX / 2),
+        stream.bound(usize::MAX / 2) - 4
+    );
+}
+
+#[test]
+fn broken_messages_are_refused() {
+    let corpus = corpus();
+    let message = &corpus[2];
+    for (format, messages) in framings() {
+        let payload = &compress_all(format, messages, &corpus[2..3])[0];
+        let mut decompressor =
+            MessageDecompressor::new(decompressor_options(format, None), messages).unwrap();
+        let mut output = vec![0; message.len() * 2];
+        // Cut short inside a block.
+        let error = decompressor
+            .decompress_message([&payload[..payload.len() / 2]], &mut output)
+            .unwrap_err();
+        // An omitted tail is read as the rest of the block, which it isn't.
+        let expected = match messages.end {
+            MessageEnd::SyncFlush(Tail::Omit) => "invalid distance too far back",
+            MessageEnd::SyncFlush(Tail::Keep) => "the message ends inside a block",
+            MessageEnd::Finish => "the message ends before the end of its stream",
+        };
+        assert_eq!(
+            error,
+            DecompressError::InvalidData { reason: expected },
+            "{format:?} {messages:?}"
+        );
+        // It stays until a reset.
+        assert_eq!(
+            decompressor.decompress_message([payload], &mut output),
+            Err(error)
+        );
+        decompressor.reset();
+        assert_eq!(
+            &decompress_message(&mut decompressor, &[payload], 1 << 16).unwrap(),
+            message
+        );
+    }
+
+    // After a finished stream, anything but a gzip member is trailing data.
+    for format in [Format::Raw, Format::Zlib, Format::Gzip] {
+        let messages = Messages {
+            end: MessageEnd::Finish,
+            context_takeover: false,
+        };
+        let payload = &compress_all(format, messages, &corpus[..1])[0];
+        let mut decompressor =
+            MessageDecompressor::new(decompressor_options(format, None), messages).unwrap();
+        let mut output = vec![0; 64];
+        assert_eq!(
+            decompressor.decompress_message([&payload[..], b"!"], &mut output),
+            Err(DecompressError::InvalidData {
+                reason: "trailing data after the end of the stream"
+            })
+        );
+        // Two gzip members are one message.
+        if format == Format::Gzip {
+            decompressor.reset();
+            let output = decompress_message(&mut decompressor, &[payload, payload], 64).unwrap();
+            assert_eq!(output, [&corpus[0][..], &corpus[0]].concat());
+        }
+    }
+
+    // Invalid data in a block.
+    let messages = Messages {
+        end: OMIT,
+        context_takeover: true,
+    };
+    let mut decompressor =
+        MessageDecompressor::new(decompressor_options(Format::Raw, None), messages).unwrap();
+    assert_eq!(
+        decompressor.decompress_message([b"\xff"], &mut [0; 8]),
+        Err(DecompressError::InvalidData {
+            reason: "invalid block type"
+        })
+    );
+}
+
+#[test]
+fn options_are_checked() {
+    let invalid = [
+        (
+            Format::Zlib,
+            Messages {
+                end: OMIT,
+                context_takeover: true,
+            },
+        ),
+        (
+            Format::Gzip,
+            Messages {
+                end: OMIT,
+                context_takeover: false,
+            },
+        ),
+        (
+            Format::Raw,
+            Messages {
+                end: MessageEnd::Finish,
+                context_takeover: true,
+            },
+        ),
+    ];
+    for (format, messages) in invalid {
+        assert_eq!(
+            MessageCompressor::new(compressor_options(format), messages).map(|_| ()),
+            Err(OptionsError::Messages)
+        );
+        assert_eq!(
+            MessageDecompressor::new(decompressor_options(format, None), messages).map(|_| ()),
+            Err(OptionsError::Messages)
+        );
+    }
+    let messages = Messages {
+        end: OMIT,
+        context_takeover: true,
+    };
+    assert_eq!(
+        MessageCompressor::new(
+            CompressorOptions {
+                level: 10,
+                ..compressor_options(Format::Raw)
+            },
+            messages
+        )
+        .map(|_| ()),
+        Err(OptionsError::Level)
+    );
+    assert_eq!(
+        MessageDecompressor::new(
+            DecompressorOptions {
+                window_bits: 16,
+                ..decompressor_options(Format::Raw, None)
+            },
+            messages
+        )
+        .map(|_| ()),
+        Err(OptionsError::WindowBits)
+    );
+}
+
+#[test]
+fn reset_with_reuses_the_allocation() {
+    let messages = Messages {
+        end: OMIT,
+        context_takeover: true,
+    };
+    let largest = CompressorOptions {
+        format: Format::Raw,
+        ..CompressorOptions::default()
+    };
+    let mut compressor = MessageCompressor::new(largest, messages).unwrap();
+    let allocation_size = compressor.allocation_size();
+    let largest_decompressor = DecompressorOptions {
+        format: Format::Raw,
+        ..DecompressorOptions::default()
+    };
+    let mut decompressor = MessageDecompressor::new(largest_decompressor, messages).unwrap();
+    let decompressor_allocation_size = decompressor.allocation_size();
+    let message = corpus()[2].clone();
+
+    // Smaller options, other messages, other formats: the same allocation.
+    let finish = Messages {
+        end: MessageEnd::Finish,
+        context_takeover: false,
+    };
+    for (options, messages) in [
+        (
+            CompressorOptions {
+                window_bits: 9,
+                memory_level: 1,
+                level: 1,
+                ..largest
+            },
+            messages,
+        ),
+        (
+            CompressorOptions {
+                format: Format::Gzip,
+                ..compressor_options(Format::Raw)
+            },
+            finish,
+        ),
+        (largest, messages),
+    ] {
+        compressor.reset_with(options, messages).unwrap();
+        assert_eq!(compressor.allocation_size(), allocation_size);
+        assert_eq!(compressor.options(), &options);
+        assert_eq!(compressor.messages(), &messages);
+        let decompressor_options = DecompressorOptions {
+            format: options.format,
+            window_bits: options.window_bits,
+            size_limit: None,
+        };
+        decompressor
+            .reset_with(decompressor_options, messages)
+            .unwrap();
+        assert_eq!(decompressor.allocation_size(), decompressor_allocation_size);
+        assert_eq!(decompressor.options(), &decompressor_options);
+        assert_eq!(decompressor.messages(), &messages);
+        for _ in 0..2 {
+            let mut payload = vec![0; compressor.bound(message.len())];
+            let size = compressor
+                .compress_message([&message], &mut payload)
+                .unwrap();
+            assert_eq!(
+                decompress_message(&mut decompressor, &[&payload[..size]], 1 << 16).unwrap(),
+                message
+            );
+        }
+    }
+
+    // Larger options don't fit, and change nothing.
+    let mut small = MessageCompressor::new(compressor_options(Format::Raw), messages).unwrap();
+    assert_eq!(
+        small.reset_with(largest, messages),
+        Err(OptionsError::Allocation)
+    );
+    assert_eq!(
+        small.reset_with(compressor_options(Format::Zlib), messages),
+        Err(OptionsError::Messages)
+    );
+    assert_eq!(
+        small.reset_with(
+            CompressorOptions {
+                level: 10,
+                ..largest
+            },
+            messages
+        ),
+        Err(OptionsError::Level)
+    );
+    assert_eq!(small.options(), &compressor_options(Format::Raw));
+    let mut small =
+        MessageDecompressor::new(decompressor_options(Format::Raw, None), messages).unwrap();
+    let larger = DecompressorOptions {
+        window_bits: 15,
+        ..decompressor_options(Format::Raw, None)
+    };
+    assert_eq!(
+        small.reset_with(larger, messages),
+        Err(OptionsError::Allocation)
+    );
+    assert_eq!(
+        small.reset_with(decompressor_options(Format::Zlib, None), messages),
+        Err(OptionsError::Messages)
+    );
+    assert_eq!(small.options(), &decompressor_options(Format::Raw, None));
+
+    // The stream types too.
+    let mut stream = Compressor::new(compressor_options(Format::Raw)).unwrap();
+    let size = stream.allocation_size();
+    stream
+        .reset_with(CompressorOptions {
+            window_bits: 10,
+            ..compressor_options(Format::Zlib)
+        })
+        .unwrap();
+    assert_eq!(stream.allocation_size(), size);
+    assert_eq!(stream.reset_with(largest), Err(OptionsError::Allocation));
+    let mut stream =
+        base_deflate::Decompressor::new(decompressor_options(Format::Raw, None)).unwrap();
+    assert_eq!(stream.reset_with(larger), Err(OptionsError::Allocation));
+    stream
+        .reset_with(decompressor_options(Format::Gzip, Some(5)))
+        .unwrap();
+    assert_eq!(stream.options().size_limit, Some(5));
+}
+
+#[test]
+fn the_types_debug() {
+    let messages = Messages {
+        end: OMIT,
+        context_takeover: true,
+    };
+    let compressor = MessageCompressor::new(compressor_options(Format::Raw), messages).unwrap();
+    let decompressor =
+        MessageDecompressor::new(decompressor_options(Format::Raw, None), messages).unwrap();
+    assert!(format!("{compressor:?}").starts_with("MessageCompressor { compressor: Compressor {"));
+    assert!(
+        format!("{decompressor:?}")
+            .starts_with("MessageDecompressor { decompressor: Decompressor {")
+    );
+    assert_eq!(
+        CompressError::OutputTooSmall { needed_size: 12 }.to_string(),
+        "the message may need 12 bytes of output"
+    );
+    assert_eq!(
+        DecompressError::SizeLimit.to_string(),
+        "the output passes the size limit"
+    );
+    assert_eq!(
+        OptionsError::Messages.to_string(),
+        "an omitted tail needs raw DEFLATE, and finished messages can't take over context"
+    );
+    assert_eq!(
+        OptionsError::Allocation.to_string(),
+        "the options need a larger allocation"
+    );
+}

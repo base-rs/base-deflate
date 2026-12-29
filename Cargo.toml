@@ -19,6 +19,11 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)", "cfg(zlib_debug
 [lints.clippy]
 undocumented_unsafe_blocks = "deny"
 missing_safety_doc = "deny"
+# zlib-rs supports Rust versions without `is_multiple_of`, `as_chunks` and `repeat_n`; keeping
+# its code as it is keeps cherry-picks from it clean.
+manual_is_multiple_of = "allow"
+chunks_exact_to_as_chunks = "allow"
+manual_repeat_n = "allow"
 
 [features]
 default = ["std"]

@@ -258,7 +258,7 @@ RFC 9110 §8.4.1.2 defines `deflate` as the zlib format, but some servers have s
 
 `Format::ZlibOrRaw` is that fallback for decompressors: a zlib stream when the first two bytes are a zlib header (method 8, window at most 32 KiB, header check a multiple of 31), and raw DEFLATE otherwise. The test is unambiguous for raw streams from zlib-family compressors: a raw stream whose first byte passes it would begin with a stored block whose padding bits are not zero, which they never write. Deciding from the header, rather than by trying zlib and replaying, means no input is held back but a single first byte when it arrives alone, and no output is written twice.
 
-```rust
+```rust ignore
 use base_deflate::{Compressor, CompressorOptions, Decompressor, DecompressorOptions, Flush, Format};
 
 let body = b"deflate, either way, deflate";

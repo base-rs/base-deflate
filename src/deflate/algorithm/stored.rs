@@ -295,7 +295,7 @@ fn read_buf_direct_copy(stream: &mut DeflateStream, size: usize) -> usize {
 
         // SAFETY: the copy above initialized these `len` bytes of the output.
         let data = unsafe { core::slice::from_raw_parts(output, len) };
-        stream.adler = crate::adler32::adler32(stream.adler as u32, data) as _;
+        stream.adler = crate::adler32::adler32(stream.adler, data);
     } else {
         // SAFETY: see above; the input and the output are distinct slices of the caller.
         unsafe { core::ptr::copy_nonoverlapping(stream.next_in, output, len) }

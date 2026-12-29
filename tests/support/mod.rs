@@ -264,10 +264,8 @@ impl NgCompressor {
 
     pub fn reset(&mut self) {
         // SAFETY: the stream is initialized.
-        assert_eq!(
-            Code::from(unsafe { ng::deflateReset(self.stream.as_mut_ptr()) }),
-            Code::Ok
-        );
+        let code = unsafe { ng::deflateReset(self.stream.as_mut_ptr()) };
+        assert_eq!(Code::from(code), Code::Ok);
     }
 
     pub fn adler(&self) -> u32 {
@@ -377,10 +375,8 @@ impl NgDecompressor {
 
     pub fn reset(&mut self) {
         // SAFETY: the stream is initialized.
-        assert_eq!(
-            Code::from(unsafe { ng::inflateReset(self.stream.as_mut_ptr()) }),
-            Code::Ok
-        );
+        let code = unsafe { ng::inflateReset(self.stream.as_mut_ptr()) };
+        assert_eq!(Code::from(code), Code::Ok);
     }
 
     pub fn adler(&self) -> u32 {
