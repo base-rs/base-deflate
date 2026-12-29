@@ -13,13 +13,12 @@ permissions:
   contents: read
 
 jobs:
+  # The run-time dispatch picks the SIMD code the CPU has, so the coverage gate runs the tests under
+  # Intel's Software Development Emulator with a CPU model that has every x86-64 feature: the
+  # result doesn't depend on the runner's CPU. See `design/simd.md`.
   test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
         timeout-minutes: 5
@@ -39,9 +38,188 @@ jobs:
         timeout-minutes: 5
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
         timeout-minutes: 5
-      - name: Run tests and require complete source-region coverage
+      - name: Check the interface documentation
+        timeout-minutes: 5
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --all-features --no-deps --locked
+      - name: Run the documentation tests
+        timeout-minutes: 5
+        run: cargo test --doc --all-features --locked
+      # v7.0. By using this action, you agree to the terms of Intel's SDE license, which is included in the extracted binary.
+      - uses: petarpetrovt/setup-sde@88f87005bd9adf38850e3393f7cd7484f88c1859
+        timeout-minutes: 5
+      - name: Run tests with every x86-64 feature and require complete source-region coverage
+        timeout-minutes: 35
+        run: |
+          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$SDE_PATH/sde64 -future --"
+          cargo bake --locked test:coverage --all-targets true --all-features true
+
+  platforms:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        timeout-minutes: 5
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        timeout-minutes: 5
+        with:
+          components: clippy
+          cache-shared-key: platforms-v1
+      - run: cargo clippy --all-targets --all-features --locked -- -D warnings
         timeout-minutes: 10
-        run: cargo bake --locked test:coverage --all-targets true --all-features true
+      - run: cargo test --all-targets --all-features --locked
+        timeout-minutes: 15
+      - run: cargo test --doc --all-features --locked
+        timeout-minutes: 5
+
+  # Every architecture with SIMD code of its own, and big-endian and 32-bit ones, as upstream tests
+  # them: natively on aarch64, and otherwise under qemu or wasmtime. Coverage counts only x86-64.
+  architectures:
+    name: architectures (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+            toolchain: stable
+          - target: i686-unknown-linux-gnu
+            os: ubuntu-latest
+            toolchain: stable
+            packages: gcc-i686-linux-gnu g++-i686-linux-gnu
+          - target: s390x-unknown-linux-gnu
+            os: ubuntu-26.04
+            toolchain: stable
+            packages: gcc-s390x-linux-gnu g++-s390x-linux-gnu qemu-user
+          # The `altivec` feature needs a nightly compiler, pinned so that a nightly change can't fail unrelated pull requests.
+          - target: powerpc64le-unknown-linux-gnu
+            os: ubuntu-26.04
+            toolchain: nightly-2026-12-01
+            packages: gcc-powerpc64le-linux-gnu g++-powerpc64le-linux-gnu qemu-user
+          - target: powerpc64-unknown-linux-gnu
+            os: ubuntu-26.04
+            toolchain: nightly-2026-12-01
+            packages: gcc-powerpc64-linux-gnu g++-powerpc64-linux-gnu qemu-user
+          # LSX is stable from Rust 1.102.
+          - target: loongarch64-unknown-linux-gnu
+            os: ubuntu-26.04
+            toolchain: nightly-2026-12-01
+            packages: gcc-loongarch64-linux-gnu g++-loongarch64-linux-gnu qemu-user
+          - target: wasm32-wasip1
+            os: ubuntu-latest
+            toolchain: stable
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      RUST_BACKTRACE: 1
+      CARGO_TARGET_I686_UNKNOWN_LINUX_GNU_LINKER: i686-linux-gnu-gcc
+      CARGO_TARGET_S390X_UNKNOWN_LINUX_GNU_LINKER: s390x-linux-gnu-gcc
+      CARGO_TARGET_S390X_UNKNOWN_LINUX_GNU_RUNNER: qemu-s390x -L /usr/s390x-linux-gnu
+      CARGO_TARGET_POWERPC64LE_UNKNOWN_LINUX_GNU_LINKER: powerpc64le-linux-gnu-gcc
+      CARGO_TARGET_POWERPC64LE_UNKNOWN_LINUX_GNU_RUNNER: qemu-ppc64le -L /usr/powerpc64le-linux-gnu
+      CARGO_TARGET_POWERPC64_UNKNOWN_LINUX_GNU_LINKER: powerpc64-linux-gnu-gcc
+      CARGO_TARGET_POWERPC64_UNKNOWN_LINUX_GNU_RUNNER: qemu-ppc64 -L /usr/powerpc64-linux-gnu
+      CARGO_TARGET_LOONGARCH64_UNKNOWN_LINUX_GNU_LINKER: loongarch64-linux-gnu-gcc
+      CARGO_TARGET_LOONGARCH64_UNKNOWN_LINUX_GNU_RUNNER: qemu-loongarch64 -L /usr/loongarch64-linux-gnu
+      # zlib-ng, which the tests compare with, is built for WASI with the WASI SDK.
+      WASI_SDK_PATH: /tmp/wasi-sdk-24.0-x86_64-linux
+      CC_wasm32_wasip1: /tmp/wasi-sdk-24.0-x86_64-linux/bin/clang
+      CXX_wasm32_wasip1: /tmp/wasi-sdk-24.0-x86_64-linux/bin/clang++
+      AR_wasm32_wasip1: /tmp/wasi-sdk-24.0-x86_64-linux/bin/llvm-ar
+      CARGO_TARGET_WASM32_WASIP1_RUNNER: /tmp/wasmtime-v52.0.1-x86_64-linux/wasmtime
+      CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS: -Ctarget-feature=+simd128
+    steps:
+      - uses: actions/checkout@v7
+        timeout-minutes: 5
+      - uses: dtolnay/rust-toolchain@master
+        timeout-minutes: 5
+        with:
+          toolchain: ${{ matrix.toolchain }}
+          targets: ${{ matrix.target }}
+          components: clippy
+      - name: Install the cross compiler and emulator
+        if: matrix.packages != ''
+        timeout-minutes: 10
+        run: sudo apt-get update && sudo apt-get install -y ${{ matrix.packages }}
+      - name: Install the WASI SDK and wasmtime
+        if: matrix.target == 'wasm32-wasip1'
+        timeout-minutes: 5
+        run: |
+          set -o pipefail
+          curl -sSfL https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-24/wasi-sdk-24.0-x86_64-linux.tar.gz | tar xz --directory /tmp
+          curl -sSfL https://github.com/bytecodealliance/wasmtime/releases/download/v52.0.1/wasmtime-v52.0.1-x86_64-linux.tar.xz | tar xJ --directory /tmp
+      - run: cargo clippy --target ${{ matrix.target }} --all-targets --all-features --locked -- -D warnings
+        timeout-minutes: 10
+      - run: cargo test --target ${{ matrix.target }} --all-targets --all-features --locked
+        timeout-minutes: 30
+
+  # The engine's unsafe code, checked under both aliasing models as two parallel jobs, on a pinned
+  # nightly so that a Miri change can't fail unrelated pull requests: the unit tests, again with
+  # every x86-64 SIMD feature enabled at compile time, and the integration tests Miri can run in
+  # reasonable time. Those that compare with zlib-ng, which is C, are ignored under Miri.
+  miri:
+    name: miri (${{ matrix.model.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        model:
+          - name: Stacked Borrows
+            flags: ""
+          - name: Tree Borrows
+            flags: -Zmiri-tree-borrows
+    steps:
+      - uses: actions/checkout@v7
+        timeout-minutes: 5
+      - uses: dtolnay/rust-toolchain@master
+        timeout-minutes: 5
+        with:
+          toolchain: nightly-2026-12-01
+          components: miri
+      - name: Check the unit tests under ${{ matrix.model.name }}
+        timeout-minutes: 10
+        env:
+          MIRIFLAGS: ${{ matrix.model.flags }}
+        run: cargo miri test --locked --all-features --lib
+      - name: Check the unit tests with every x86-64 SIMD feature under ${{ matrix.model.name }}
+        timeout-minutes: 10
+        env:
+          MIRIFLAGS: ${{ matrix.model.flags }}
+          RUSTFLAGS: -Ctarget-feature=+avx2,+bmi1,+bmi2,+pclmulqdq,+sse4.1,+avx512f,+avx512bw,+avx512vl,+avx512vnni,+vpclmulqdq
+        run: cargo miri test --locked --all-features --lib
+      - name: Check the integration tests under ${{ matrix.model.name }}
+        timeout-minutes: 25
+        env:
+          MIRIFLAGS: ${{ matrix.model.flags }}
+        run: cargo miri test --locked --all-features MIRI_INTEGRATION_TESTS
+
+  # Each fuzz target for a short while, so that they keep building and a regression shows early;
+  # longer runs are local, as `design/tests.md` describes.
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        timeout-minutes: 5
+      - uses: dtolnay/rust-toolchain@master
+        timeout-minutes: 5
+        with:
+          toolchain: nightly-2026-12-01
+      - name: Install cargo-fuzz
+        timeout-minutes: 5
+        run: cargo install cargo-fuzz --locked
+      - name: Run each fuzz target for 30 seconds
+        timeout-minutes: 10
+        run: |
+          for target in $(cargo fuzz list); do
+            cargo fuzz run "$target" -- -max_total_time=30
+          done
 
   minimum-rust:
     runs-on: ubuntu-latest
@@ -112,7 +290,7 @@ jobs:
 
   test-result:
     if: always()
-    needs: [test, minimum-rust, license, releases]
+    needs: [test, platforms, architectures, miri, fuzz, minimum-rust, license, releases]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

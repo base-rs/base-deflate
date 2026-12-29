@@ -124,6 +124,30 @@ pub(crate) enum Mode {
     Bad,
 }
 
+/// The modes of decoding a block's codes, which `len_and_friends` moves among.
+#[derive(Clone, Copy)]
+enum CodeMode {
+    Len,
+    Lit,
+    LenExt,
+    Dist,
+    DistExt,
+    Match,
+}
+
+impl From<CodeMode> for Mode {
+    fn from(mode: CodeMode) -> Self {
+        match mode {
+            CodeMode::Len => Mode::Len,
+            CodeMode::Lit => Mode::Lit,
+            CodeMode::LenExt => Mode::LenExt,
+            CodeMode::Dist => Mode::Dist,
+            CodeMode::DistExt => Mode::DistExt,
+            CodeMode::Match => Mode::Match,
+        }
+    }
+}
+
 /// Which codes a block's length or distance table is: the fixed ones, or those its header built.
 #[derive(Default, Clone, Copy)]
 enum Codes {
@@ -391,7 +415,8 @@ impl State<'_> {
 
         macro_rules! load {
             () => {
-                mode = self.mode;
+                debug_assert!(matches!(self.mode, Mode::Len));
+                mode = CodeMode::Len;
                 writer = core::mem::replace(&mut self.writer, Writer::new(&mut []));
                 bit_reader = self.bit_reader;
             };
@@ -399,7 +424,7 @@ impl State<'_> {
 
         macro_rules! restore {
             () => {
-                self.mode = mode;
+                self.mode = mode.into();
                 self.writer = writer;
                 self.bit_reader = bit_reader;
             };
@@ -420,7 +445,7 @@ impl State<'_> {
         loop {
             mode = 'top: {
                 match mode {
-                    Mode::Len => {
+                    CodeMode::Len => {
                         // The fast path is not tried again here: the check before the loop chose
                         // this one because the input or the output was too short for it, or the
                         // bit buffer held a whole byte, and the loop only consumes input and output,
@@ -468,21 +493,21 @@ impl State<'_> {
                         self.length = here.val as usize;
 
                         if here.op == 0 {
-                            break 'top Mode::Lit;
+                            break 'top CodeMode::Lit;
                         } else if here.op & 32 != 0 {
                             // end of block
 
                             traceln!("inflate:         end of block");
 
                             self.back = usize::MAX;
-                            mode = Mode::Type;
 
                             restore!();
+                            self.mode = Mode::Type;
                             return ControlFlow::Continue(());
                         } else if here.op & 64 != 0 {
-                            mode = Mode::Bad;
                             {
                                 restore!();
+                                self.mode = Mode::Bad;
                                 let this = &mut *self;
                                 let msg: &'static str = "invalid literal/length code\0";
                                 this.error_message = Some(msg);
@@ -491,10 +516,10 @@ impl State<'_> {
                         } else {
                             // length code
                             self.extra = (here.op & MAX_BITS) as usize;
-                            break 'top Mode::LenExt;
+                            break 'top CodeMode::LenExt;
                         }
                     }
-                    Mode::Lit => {
+                    CodeMode::Lit => {
                         // NOTE: this branch must be kept in sync with its counterpart in `dispatch`
                         if writer.is_full() {
                             restore!();
@@ -504,9 +529,9 @@ impl State<'_> {
 
                         writer.push(self.length as u8);
 
-                        break 'top Mode::Len;
+                        break 'top CodeMode::Len;
                     }
-                    Mode::LenExt => {
+                    CodeMode::LenExt => {
                         // NOTE: this branch must be kept in sync with its counterpart in `dispatch`
                         let extra = self.extra;
 
@@ -528,9 +553,9 @@ impl State<'_> {
 
                         self.was = self.length;
 
-                        break 'top Mode::Dist;
+                        break 'top CodeMode::Dist;
                     }
-                    Mode::Dist => {
+                    CodeMode::Dist => {
                         // NOTE: this branch must be kept in sync with its counterpart in `dispatch`
 
                         // get distance code
@@ -583,9 +608,9 @@ impl State<'_> {
 
                         self.extra = (here.op & MAX_BITS) as usize;
 
-                        break 'top Mode::DistExt;
+                        break 'top CodeMode::DistExt;
                     }
-                    Mode::DistExt => {
+                    CodeMode::DistExt => {
                         // NOTE: this branch must be kept in sync with its counterpart in `dispatch`
                         let extra = self.extra;
 
@@ -604,9 +629,9 @@ impl State<'_> {
 
                         traceln!("inflate: distance {}", self.offset);
 
-                        break 'top Mode::Match;
+                        break 'top CodeMode::Match;
                     }
-                    Mode::Match => {
+                    CodeMode::Match => {
                         // NOTE: this branch must be kept in sync with its counterpart in `dispatch`
                         if writer.is_full() {
                             restore!();
@@ -659,16 +684,13 @@ impl State<'_> {
                         self.length -= copy;
 
                         if self.length == 0 {
-                            break 'top Mode::Len;
+                            break 'top CodeMode::Len;
                         } else {
                             // otherwise it seems to recurse?
                             // self.match_()
-                            break 'top Mode::Match;
+                            break 'top CodeMode::Match;
                         }
                     }
-                    // `mode` starts as `Mode::Len`, which the caller and the check after the fast
-                    // path above ensure, and the arms above only move to each other.
-                    _ => unreachable!("len_and_friends only takes the modes of a code"),
                 }
             }
         }
