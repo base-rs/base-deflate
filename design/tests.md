@@ -4,7 +4,7 @@ The integration tests are zlib-rs's `test-libz-rs-sys` suite, ported from zlib's
 
 | File | Tests | What |
 |---|---|---|
-| `tests/deflate.rs` | 53, 2 ignored | Compression, compared with zlib-ng byte for byte. |
+| `tests/deflate.rs` | 54 | Compression, compared with zlib-ng byte for byte. |
 | `tests/inflate.rs` | 95 | Decompression, compared with zlib-ng call by call. |
 | `tests/end_to_end.rs` | 3 | Every option, with zlib-ng on either side. |
 | `tests/zlib_ng_cve.rs` | 3 | zlib-ng's regression inputs. |
@@ -35,17 +35,17 @@ Of upstream's 244 tests, 158 are ported and 86 are left out:
 
 ## Differences found
 
-**`bound` for memory levels below 8.** `deflate_bound_correct` and `deflate_bound_correct_windows` are ignored. The engine (`src/deflate.rs`, `bound`) takes the conservative path when `lit_bufsize < 1 << 14`, that is for memory levels below 8, as stock zlib does; zlib-ng 2.3.3 takes it only when the window isn't 15 bits (its other condition, `HASH_BITS < 15`, is never true). Upstream's engine had zlib-ng's condition. So for a 15-bit window and memory level 1 to 7, `bound` is not zlib-ng's plus 5, contrary to `design/interface.md`: larger above level 0, and at level 0 smaller (stock zlib's stored-block bound):
+**`bound` for memory levels below 8.** The engine (`src/deflate.rs`, `bound`) takes stock zlib's conservative path when `lit_bufsize < 1 << 14`, that is for memory levels below 8, as well as for windows other than 15 bits. zlib-ng 2.3.3 and upstream zlib-rs take it only for the window: their other condition, `HASH_BITS < 15`, is never true with a fixed 16-bit table. Their tighter bound is too small there: blocks hold `lit_bufsize` symbols, so a smaller memory level means more block headers, and 1 MiB of random bytes at memory level 7 and level 6 compresses to 313 bytes more than zlib-ng's bound, at memory level 1 to 40,948 more. So for a 15-bit window and memory levels 1 to 7, `bound` is larger than zlib-ng's plus 5 above level 0, and at level 0 is stock zlib's stored-block bound, which is smaller than zlib-ng's for some strategies:
 
 ```rust
 let options = CompressorOptions { format: Format::Raw, level: 2, memory_level: 5, ..Default::default() };
-assert_eq!(Compressor::new(options).unwrap().bound(1), 13); // zlib-ng's deflateBound is 6: 11 expected
+assert_eq!(Compressor::new(options).unwrap().bound(1), 13); // zlib-ng's deflateBound plus 5 is 11.
 
 let options = CompressorOptions { level: 0, memory_level: 5, strategy: Strategy::HuffmanOnly, ..Default::default() };
-assert_eq!(Compressor::new(options).unwrap().bound(4294967289), 4464836616); // zlib-ng: 4831838210 + 5
+assert_eq!(Compressor::new(options).unwrap().bound(4294967289), 4464836616); // zlib-ng's plus 5 is 4831838215.
 ```
 
-`deflate_bound_correct_memory_level_8_or_9` runs the same quickcheck with memory levels 8 and 9, where the two agree.
+`deflate_bound_correct` compares with zlib-ng's plus 5 where they agree and checks `bound` is not smaller above level 0 elsewhere; `deflate_bound_correct_memory_level_8_or_9` runs it with only the levels where they agree; `bound_holds_for_incompressible_input` compresses random bytes in one call into output of exactly `bound` for every format, level, window, memory level and strategy.
 
 ## What replaced the C interface's checks
 
@@ -78,7 +78,7 @@ Tests that used a removed function keep their name and test what is left; the fu
 ## Added tests
 
 - `cross_compatibility` (`end_to_end.rs`): base-deflate's output with its default hash table decompresses with zlib-ng, and zlib-ng's with base-deflate, for raw, zlib and gzip, levels 0 to 9, window bits 9 to 15 and memory levels 1 to 9, 1890 settings; the strategy turns with the other options. The input is 20 KiB of text and noise. `cross_compatibility_window_bits_8` does zlib with window bits 8 at each level.
-- `deflate_bound_correct_memory_level_8_or_9`, `set_dictionary_errors` and `finished_stream` (`deflate.rs`), described above.
+- `deflate_bound_correct_memory_level_8_or_9`, `bound_holds_for_incompressible_input`, `set_dictionary_errors` and `finished_stream` (`deflate.rs`), described above.
 
 ## Left out
 

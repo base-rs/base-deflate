@@ -184,7 +184,7 @@ Both write each byte once when the room suffices; only the slice can always avoi
 - for a stream, from a new or reset compressor, or from one whose last flush was `Sync`, `Full` or `Finish` and has finished, through any one flush;
 - for a message, for `compress_message` with that much input, whatever messages came before.
 
-It is zlib-ng's `deflateBound` plus the empty stored block that a sync flush adds: one byte of header bits and padding, and four of tail when the tail is kept. The tests check it against incompressible input for every format, level, window, memory level, strategy, flush and message end, and report the largest slack.
+It is zlib-ng's `deflateBound` plus the empty stored block that a sync flush adds: one byte of header bits and padding, and four of tail when the tail is kept. For a 15-bit window with a memory level below 8, zlib-ng's bound is too small, because the shorter blocks cost more headers than it allows for (1 MiB of random bytes at memory level 7 and level 6 compresses to 313 bytes more than it), so there it is stock zlib's conservative bound instead, about 14% over the input; upstream zlib-rs has zlib-ng's bound. The tests check it against incompressible input for every format, level, window, memory level, strategy, flush and message end, and report the largest slack.
 
 ## WebSocket
 

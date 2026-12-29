@@ -277,17 +277,80 @@ fn assert_bound_correct(options: CompressorOptions, input_size: usize) {
     );
 }
 
-/// The engine's `bound` takes the conservative path for memory levels below 8, as stock zlib
-/// does; zlib-ng 2.3 takes it only for a window other than 15 bits. See `design/tests.md`.
+/// zlib-ng's `deflateBound` is too small for a 15-bit window with a memory level below 8, whose
+/// shorter blocks cost more headers, so the engine takes stock zlib's conservative bound there.
+/// This checks that `bound` is zlib-ng's plus 5 elsewhere, and never smaller above level 0; at
+/// level 0 it is stock zlib's bound for stored blocks. `bound_holds_for_incompressible_input`
+/// checks that it is enough.
 #[test]
 #[cfg_attr(miri, ignore = "slow")]
-#[ignore = "bound differs from zlib-ng's deflateBound for memory levels below 8"]
 fn deflate_bound_correct() {
     fn test(options: support::AnyOptions, input_size: u32) -> bool {
-        assert_bound_correct(options.0, input_size as usize);
+        let options = options.0;
+        if options.memory_level >= 8 || options.window_bits != 15 {
+            assert_bound_correct(options, input_size as usize);
+        } else if !cfg!(miri) && options.level != 0 {
+            let compressor = Compressor::new(options).unwrap();
+            let mut ng = NgCompressor::new(&options).unwrap();
+            let input_size = input_size as usize;
+            assert!(
+                compressor.bound(input_size) >= ng.bound(input_size) + 5,
+                "{options:?}, {input_size}"
+            );
+        }
         true
     }
     quickcheck::quickcheck(test as fn(_, _) -> _);
+}
+
+/// Output sized from `bound` holds a stream of incompressible input, in one call, for every
+/// format, level, window, memory level and strategy. zlib-ng's `deflateBound` fails this for a
+/// 15-bit window and memory levels 1 to 7.
+#[test]
+#[cfg_attr(miri, ignore = "slow")]
+fn bound_holds_for_incompressible_input() {
+    let mut state: u64 = 0x2545_f491_4f6c_dd1d;
+    let input: Vec<u8> = (0..1 << 16)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as u8
+        })
+        .collect();
+    let strategies = [
+        Strategy::Default,
+        Strategy::Filtered,
+        Strategy::HuffmanOnly,
+        Strategy::Rle,
+        Strategy::Fixed,
+    ];
+    let mut output = vec![0; 1 << 17];
+    let mut largest_slack = 0;
+    for format in [Format::Raw, Format::Zlib, Format::Gzip] {
+        for level in 0..=9 {
+            for window_bits in 9..=15 {
+                for memory_level in 1..=9 {
+                    for strategy in strategies {
+                        let options = options(format, level, window_bits, memory_level, strategy);
+                        for size in [0, 1, 300, input.len()] {
+                            let mut compressor = Compressor::new(options).unwrap();
+                            let bound = compressor.bound(size);
+                            let progress = compressor
+                                .compress(&input[..size], &mut output[..bound], Flush::Finish)
+                                .unwrap();
+                            assert!(progress.finished, "{options:?}, {size}");
+                            if size == input.len() {
+                                largest_slack = largest_slack.max(bound - progress.written_size);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // The bound is conservative, but not absurdly so.
+    assert!(largest_slack < input.len() / 4, "{largest_slack}");
 }
 
 /// `deflate_bound_correct` for the memory levels where the engine and zlib-ng agree.
@@ -313,16 +376,16 @@ fn deflate_bound_correct_basic() {
     assert_bound_correct(options, 1 << 24);
 }
 
-/// Sizes close to `u32::MAX`, where a 32-bit `c_ulong` would overflow. The first passes; the
-/// second has memory level 5.
+/// Sizes close to `u32::MAX`, where a 32-bit `c_ulong` would overflow.
 #[test]
-#[ignore = "bound differs from zlib-ng's deflateBound for memory levels below 8"]
 fn deflate_bound_correct_windows() {
     let filtered = options(Format::Raw, 9, 13, 5, Strategy::Filtered);
     assert_bound_correct(filtered, 4294967233);
 
+    // Memory level 5, so stock zlib's stored-block bound rather than zlib-ng's.
     let huffman = options(Format::Zlib, 0, 15, 5, Strategy::HuffmanOnly);
-    assert_bound_correct(huffman, 4294967289);
+    let compressor = Compressor::new(huffman).unwrap();
+    assert_eq!(compressor.bound(4294967289), 4464836616);
 }
 
 /// Upstream's `test_compress_bound` and `test_compress_bound_windows`, for the one-shot

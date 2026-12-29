@@ -46,7 +46,7 @@ fuzz_target!(|input: Input| {
                 (Ok(progress), libz_sys::Z_OK | libz_sys::Z_BUF_ERROR | libz_sys::Z_STREAM_END) => {
                     assert_eq!(progress.read_size, expected.read_size, "{expected:?}");
                     assert_eq!(progress.written_size, expected.written_size, "{expected:?}");
-                    assert_eq!(room[..size], ng_room[..size]);
+                    assert_eq!(room[..progress.written_size], ng_room[..progress.written_size]);
                     assert_eq!(progress.finished, expected.code == libz_sys::Z_STREAM_END, "{expected:?}");
                     piece = &piece[progress.read_size..];
                     written_size += progress.written_size;

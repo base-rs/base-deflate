@@ -1128,7 +1128,10 @@ impl State<'_> {
 
                             // Fuzzing skips the comparison, so that the fuzzer needn't compute
                             // checksums to reach the code after them.
-                            if !cfg!(fuzzing) && self.wrap & 4 != 0 && given_checksum != self.checksum {
+                            if !cfg!(fuzzing)
+                                && self.wrap & 4 != 0
+                                && given_checksum != self.checksum
+                            {
                                 mode = Mode::Bad;
                                 break 'label self.bad("incorrect data check\0");
                             }
