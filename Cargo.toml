@@ -37,6 +37,8 @@ altivec = []
 
 [dev-dependencies]
 crc32fast = "1.3.2"
+# zlib-ng in zlib-compat mode, to compare with.
+libz-sys = { version = "1.1.29", default-features = false, features = ["zlib-ng"] }
 quickcheck = { version = "1.0.3", default-features = false }
 
 [profile.dev]

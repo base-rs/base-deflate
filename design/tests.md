@@ -1,0 +1,182 @@
+# Tests
+
+The integration tests are zlib-rs's `test-libz-rs-sys` suite, ported from zlib's C interface to `Compressor` and `Decompressor`. Where upstream ran a block of C calls against both zlib-rs and zlib-ng and compared the results (`assert_eq_rs_ng!`), the port runs the same steps through base-deflate and through zlib-ng and compares them. zlib-ng is libz-sys built from its bundled zlib-ng 2.3.3 in zlib-compatible mode, a dev-dependency only.
+
+| File | Tests | What |
+|---|---|---|
+| `tests/deflate.rs` | 53, 2 ignored | Compression, compared with zlib-ng byte for byte. |
+| `tests/inflate.rs` | 95 | Decompression, compared with zlib-ng call by call. |
+| `tests/end_to_end.rs` | 3 | Every option, with zlib-ng on either side. |
+| `tests/zlib_ng_cve.rs` | 3 | zlib-ng's regression inputs. |
+| `tests/support/mod.rs` | | zlib-ng behind a safe interface shaped like base-deflate's, and the shared helpers. |
+| `tests/smoke.rs` | 4 | Kept: single calls into `bound` with each hash table size, one-byte sync-flush output, and gzip members followed by garbage, which the port doesn't cover. |
+
+Of upstream's 244 tests, 158 are ported and 86 are left out:
+
+| Upstream file | Tests | Ported | Left out |
+|---|---|---|---|
+| `deflate.rs` | 63 | 45 | 18 |
+| `inflate.rs` | 107 | 89 | 18 |
+| `lib.rs` | 59 | 11 | 48 |
+| `stable.rs` | 11 | 9 | 2 |
+| `end_to_end.rs` | 1 | 1 | 0 |
+| `zlib_ng_cve.rs` | 3 | 3 | 0 |
+
+`gz.rs` and `infback.rs` are not ported: base-deflate has no gzip file functions and no `inflateBack`.
+
+## Comparing with zlib-ng
+
+- **Hash table.** zlib-ng's hash table always has `1 << 16` entries; base-deflate's defaults to `min(memory_level + 7, 16)` bits, fewer for every memory level below 9, the default 8 included. Byte-for-byte comparisons run with `hash_bits: Some(16)` (`support::ng_hash`); with the default hash table, the output is checked by round trip through both decompressors instead.
+- **gzip header.** base-deflate writes operating system 255, "unknown", and no time; zlib-ng writes the system it was built for. Comparisons patch byte 9 of zlib-ng's header to 255 (`support::patch_gzip_header`); expected bytes copied from upstream are patched the same way.
+- **Window bits 8.** base-deflate runs 8 as 9 in both directions, as its options say. zlib-ng's compressor does the same with a zlib header, but its decompressor keeps 8 and then rejects the 9-bit window its own compressor wrote ("invalid window size"). `NgDecompressor::new` gives zlib-ng 9 for 8, so that both are configured alike. infcover's raw cases with a 256-byte window (`-8`) therefore run with 512 bytes in both.
+- **`bound`** is compared with zlib-ng's `deflateBound` plus 5, as `design/interface.md` describes it.
+- **End of the stream.** zlib-ng ignores input after the end; base-deflate reads it as the next gzip member, or else returns `InvalidData`. The comparison loops stop at the end, and `done_state_returns_stream_end` checks base-deflate's own behaviour.
+- **Miri** can't call C. As upstream's macro did, `same_compression` and `same_decompression` run only base-deflate under Miri; tests that call zlib-ng directly are ignored under Miri, as are the slow ones. The tests have not been run under Miri.
+
+## Differences found
+
+**`bound` for memory levels below 8.** `deflate_bound_correct` and `deflate_bound_correct_windows` are ignored. The engine (`src/deflate.rs`, `bound`) takes the conservative path when `lit_bufsize < 1 << 14`, that is for memory levels below 8, as stock zlib does; zlib-ng 2.3.3 takes it only when the window isn't 15 bits (its other condition, `HASH_BITS < 15`, is never true). Upstream's engine had zlib-ng's condition. So for a 15-bit window and memory level 1 to 7, `bound` is not zlib-ng's plus 5, contrary to `design/interface.md`: larger above level 0, and at level 0 smaller (stock zlib's stored-block bound):
+
+```rust
+let options = CompressorOptions { format: Format::Raw, level: 2, memory_level: 5, ..Default::default() };
+assert_eq!(Compressor::new(options).unwrap().bound(1), 13); // zlib-ng's deflateBound is 6: 11 expected
+
+let options = CompressorOptions { level: 0, memory_level: 5, strategy: Strategy::HuffmanOnly, ..Default::default() };
+assert_eq!(Compressor::new(options).unwrap().bound(4294967289), 4464836616); // zlib-ng: 4831838210 + 5
+```
+
+`deflate_bound_correct_memory_level_8_or_9` runs the same quickcheck with memory levels 8 and 9, where the two agree.
+
+## What replaced the C interface's checks
+
+- Invalid `deflateInit2_` and `inflateInit2_` arguments that the options can express are `OptionsError` checks: `invalid_options` in `deflate.rs` (level, memory level, hash bits, window bits for each format, and window bits 8 outside zlib, which zlib-ng refuses too) and `invalid_config`, `invalid_window_bits` and `bad_window_size` in `inflate.rs`. Window bits 0, zlib's "the window in the header", is `OptionsError::WindowBits`.
+- `deflateSetDictionary` returning `Z_STREAM_ERROR` is `CompressError::Dictionary`: after the first call in the zlib format, and always in gzip (`set_dictionary_errors`).
+- A `Z_FINISH`-then-more misuse is `CompressError::Finished` (`finished_stream`).
+- `Z_DATA_ERROR` and `Z_NEED_DICT` are `DecompressError::InvalidData` with zlib's message as its `reason`, compared with zlib-ng's `msg`, and `DecompressError::DictionaryNeeded` with the dictionary's Adler-32.
+- Null pointers, invalid flush values, stream sizes and version strings can't be expressed, and have no replacement.
+- zlib's one-shot `compress`, `compress2` and `uncompress` became one call, or a loop of calls, on a compressor or decompressor. Where `uncompress` returned `Z_DATA_ERROR` for missing input or output, the call makes no progress and doesn't finish (`uncompress_edge_cases`).
+- infcover's `inf` and `try` harnesses, which fed input in steps and checked return codes, compare every call's `Progress` or error with zlib-ng's (`inflate.rs`, `inf` and `try_inflate`).
+
+## Adapted tests
+
+Tests that used a removed function keep their name and test what is left; the function's own part is dropped. Each says so in its doc comment.
+
+- **`deflateParams`**: `crc32_hash_calc_uninitialized_memory` and `deflate_stored_window_out_of_bounds` changed level or strategy midway; each setting now compresses all of the input in the same pieces.
+- **`deflateCopy`, `inflateCopy`**: `test_deflate_copy_*` compress half, sync-flush, then the rest; `inflate_copy_after_half_input` decompresses half, then the rest.
+- **gzip header fields**: base-deflate's compressor writes none, so `gzip_with_header` and `gzip_chunked_*` have zlib-ng write them, and check that the decompressor skips them; `copy_uninitialized_window_section`, `test_gzip_deflate_config` and `reset_after_partial_output` run without them.
+- **`deflateTune`, `deflatePending`**: `one_byte_buffers` keeps their one-byte input and output.
+- **`deflateBound` with `compressBound`**: `test_compress_bound` covers `test_compress_bound_windows` too.
+- **`inflateReset2` to another format**: `reset_reuse` resets to the same format, since a reset keeps the options.
+- **`stream.adler`**: `inflate_adler` checks the trailer and the output; `streaming_one_byte_of_output` keeps the one byte of output per call.
+- **`inflateGetDictionary`**: `test_dict_inflate` checks the output only.
+- **`inflateCodesUsed`**: `codes_used` checks that the six compressions of one file decompress to the same output, 16 bytes of input at a time.
+- **Window bits 0 or 47**: tests that took the window from the header, or detected zlib or gzip, use the input's format with a 15-bit window (`set_window_size_from_header`, `issue_232`, `inflate_rejects_window_over_32_kib`, and the gzip `inf` cases).
+- **`blow_up_the_stack_*`**: as upstream, with zlib's default options, the zlib format; the second file is gzip, so `blow_up_the_stack_2` also decompresses it as gzip.
+- **`back_too_far`** ran through `inflateBack` only; it runs through the decompressor.
+- **`end_to_end`** ran the zlib and gzip formats; it runs raw too, and also round-trips with the options' own hash table.
+
+## Added tests
+
+- `cross_compatibility` (`end_to_end.rs`): base-deflate's output with its default hash table decompresses with zlib-ng, and zlib-ng's with base-deflate, for raw, zlib and gzip, levels 0 to 9, window bits 9 to 15 and memory levels 1 to 9, 1890 settings; the strategy turns with the other options. The input is 20 KiB of text and noise. `cross_compatibility_window_bits_8` does zlib with window bits 8 at each level.
+- `deflate_bound_correct_memory_level_8_or_9`, `set_dictionary_errors` and `finished_stream` (`deflate.rs`), described above.
+
+## Left out
+
+Each upstream test not ported, and why.
+
+### `deflate.rs`
+
+| Test | Why |
+|---|---|
+| `gz_header_text_and_hcrc_check` | gzip header fields; the compressor writes none. |
+| `deflate_bound_gzip_header` | `deflateBound` with gzip header fields. |
+| `deflate_bound_gzip_header_basic` | `deflateBound` with gzip header fields. |
+| `flood_pending_buffer` | Large gzip header fields into a small pending buffer. |
+| `test_compress_param` | `deflateParams`. |
+| `test_deflate_hash_head_0` | Changing parameters between calls with `deflateParams` is the test. |
+| `set_level_no_flush` | `set_level`, zlib-rs's `deflateParams`. |
+| `test_deflate_prime` | `deflatePrime`. |
+| `zero_width_prime_preserves_compressed_output` | `deflatePrime`. |
+| `prime_ignores_bits_above_requested_width` | `deflatePrime`. |
+| `test_deflate_used` | `deflateUsed`. |
+| `test_deflate_used_stored` | `deflateUsed`. |
+| `test_deflate_used_copy` | `deflateUsed` and `deflateCopy`. |
+| `test_deflate_get_dict` | `deflateGetDictionary`. |
+| `total_out_wraps` | Sets `total_out` in the C stream. |
+| `stored_total_in_wraps` | Sets `total_in` in the C stream. |
+| `reset_keep_reclaims_pending_capacity_after_partial_gzip_header` | `deflateResetKeep` with gzip header fields. |
+| `version_error` | Version and stream size errors. |
+
+### `inflate.rs`
+
+| Test | Why |
+|---|---|
+| `gzip_header_check` | `inflateGetHeader`. |
+| `inflate_get_header_non_gzip_stream` | `inflateGetHeader`. |
+| `gzip_header_fields_insufficient_space` | `inflateGetHeader` with small buffers; its stream, read 16 bytes at a time, is `gzip_chunked_16_bytes`. |
+| `support` | `inflateSetDictionary` with a null pointer. |
+| `cover_wrap` | Null pointers, allocation limits, `inflatePrime`, `inflateSync`, `inflateCopy`, `inflateUndermine`, `inflateMark`. |
+| `cover_back` | `inflateBack`. |
+| `version_error` | Version and stream size errors. |
+| `test_inflate_flush_block` | `data_type` with `Z_BLOCK`. |
+| `stored_block_trees_resumes_payload` | `Z_TREES`. |
+| `test_inflate_sync` | `inflateSync`. |
+| `test_inflate_sync_preserves_buffered_bytes_after_bit_alignment` | `inflateSync` and `inflatePrime`. |
+| `sync_total_in_wraps` | `inflateSync`, and sets `total_in`. |
+| `test_bit_buffer_with_whole_bytes_does_not_rewind_past_next_in` | `inflatePrime`. |
+| `inflate_validate_toggles_checksum_update` | `inflateValidate`. |
+| `total_in_wraps` | Sets `total_in` in the C stream. |
+| `mark_includes_distance_bits_when_match_awaits_output` | `inflateMark`. |
+| `mark_includes_distance_bits_after_input_resume` | `inflateMark`. |
+| `mark_resets_back_after_fast_end_of_block` | `inflateMark`. |
+
+### `lib.rs`
+
+| Test | Why |
+|---|---|
+| `flags` | `zlibCompileFlags`. |
+| `adler`, `adler32`, `adler32_combine_negative`, `test_adler32_z`, `test_adler32_combine64` | Checksum functions, not public. |
+| `crc32`, `crc32_combine_negative`, `test_crc32_combine`, `test_crc32_z`, `test_crc32_combine64`, `test_get_crc_table` | Checksum functions, not public. |
+| `uncompress`, `compress_dest_len`, `compress_dest`, `compress_source`, `compress_source_and_dest` | One-shot functions with null pointers. |
+| `inflate_init`, `inflate_init2`, `inflate`, `inflate_end`, `inflate_copy`, `inflate_get_header`, `inflate_get_header_zeroed`, `inflate_mark`, `inflate_prime`, `inflate_reset`, `inflate_set_dictionary`, `inflate_sync`, `inflate_undocumented` | Null-pointer checks. |
+| `deflate_init`, `deflate`, `deflate_end`, `deflate_copy`, `deflate_bound`, `deflate_params`, `deflate_tune`, `deflate_set_header`, `deflate_reset`, `deflate_prime`, `deflate_pending` | Null-pointer checks. |
+| `inflate_end_after_inflate` | `inflateEnd`'s return code. |
+| `deflate_insufficient_output_space` | `deflateEnd`'s `Z_DATA_ERROR` for an unfinished stream. |
+| `inflate_reset_keep_after_inflate` | `inflateResetKeep`. |
+| `inflate_init_uninitialized`, `deflate_init_uninitialized` | C allocators and uninitialized streams. |
+| `error_message` | zlib's message strings for return codes. |
+| `deflate_invalid_flush` | An invalid flush value, which `Flush` can't express. |
+
+### `stable.rs`
+
+| Test | Why |
+|---|---|
+| `raw_window_bits_0` | Window bits 0; `invalid_window_bits` checks that it is refused. |
+| `gzip_window_bits_0` | Window bits 0 and 32; the same. |
+
+## Test data
+
+`tests/data/` has the upstream files the tests use, with upstream's names; `paper-100k.pdf` is read from `src/deflate/test-data/`, where the engine's tests already have it.
+
+| File | Size (bytes) |
+|---|---|
+| `blow_up_the_stack_1.gz` | 974117 |
+| `blow_up_the_stack_2.gz` | 821267 |
+| `compression-corpus/The fastest WASM zlib.md.gzip-0.gz` | 5952 |
+| `compression-corpus/The fastest WASM zlib.md.gzip-9.gz` | 2715 |
+| `compression-corpus/The fastest WASM zlib.md.gzip-filtered-9.gz` | 2835 |
+| `compression-corpus/The fastest WASM zlib.md.gzip-fixed-9.gz` | 3270 |
+| `compression-corpus/The fastest WASM zlib.md.gzip-huffman-9.gz` | 3934 |
+| `compression-corpus/The fastest WASM zlib.md.gzip-rle-9.gz` | 3928 |
+| `fireworks.jpg` | 123093 |
+| `issue-109.gz` | 42537 |
+| `issue-169.js` | 2115 |
+| `lcet10.txt` | 419233 |
+| `op-len-edge-case.zraw` | 633 |
+| `read_buf_window_uninitialized.txt` | 10119 |
+| `window-match-bug.zraw` | 304 |
+| `zlib-ng/CVE-2018-25032/default.txt` | 48192 |
+| `zlib-ng/CVE-2018-25032/fixed.txt` | 32768 |
+| `zlib-ng/GH-382/defneg3.dat` | 463 |
+
+In all, 2497475 bytes, of which the two `blow_up_the_stack` files are 1795384. Not copied: `issue-109-small.gz` and `text.gz`, used only by `gz.rs`, and `gix-blame-readme.bin` and `op-len-edge-case.dat`, used by no test.
