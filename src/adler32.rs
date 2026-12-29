@@ -32,8 +32,16 @@ mod wasm;
 pub fn adler32(start_checksum: u32, data: &[u8]) -> u32 {
     #[cfg(feature = "avx512")]
     #[cfg(target_arch = "x86_64")]
-    if cfg!(all(target_feature = "avx512f", target_feature = "avx512bw")) {
-        return avx512::adler32_avx512(start_checksum, data);
+    if crate::cpu_features::is_enabled_avx512_vnni() {
+        // SAFETY: `is_enabled_avx512_vnni()` checked the avx512bw and avx512vnni target features.
+        return unsafe { avx512_vnni::adler32_avx512(start_checksum, data) };
+    }
+
+    #[cfg(feature = "avx512")]
+    #[cfg(target_arch = "x86_64")]
+    if crate::cpu_features::is_enabled_avx512() {
+        // SAFETY: `is_enabled_avx512()` checked the avx512f and avx512bw target features.
+        return unsafe { avx512::adler32_avx512(start_checksum, data) };
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -90,6 +98,50 @@ const NMAX: u32 = 5552;
 #[cfg(test)]
 mod test {
     use super::*;
+
+    /// Bytes from a xorshift generator, with runs so that matches and literals both occur.
+    fn bytes(size: usize, mut state: u64) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(size);
+        while bytes.len() < size {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let run = (state >> 60) as usize;
+            bytes.extend(core::iter::repeat_n(state as u8, run.max(1)));
+        }
+        bytes.truncate(size);
+        bytes
+    }
+
+    /// Each implementation the CPU runs, through the dispatch, against the generic one, at every
+    /// alignment and at sizes around each implementation's block sizes.
+    #[test]
+    #[cfg_attr(miri, ignore = "slow")]
+    fn every_level_matches_generic() {
+        let data = bytes(70_000, 0x9e37_79b9_7f4a_7c15);
+        crate::cpu_features::test::for_each_level(|| {
+            for offset in 0..64 {
+                for size in [
+                    0, 1, 15, 16, 31, 32, 63, 64, 65, 127, 128, 129, 1000, 5552, 5553, 66_000,
+                ] {
+                    let data = &data[offset..][..size];
+                    for start in [1, 0x1234_5678] {
+                        assert_eq!(
+                            adler32(start, data),
+                            generic::adler32_rust(start, data),
+                            "{offset} {size}"
+                        );
+                    }
+                }
+            }
+            let mut copy = vec![0; 1000];
+            assert_eq!(
+                adler32_fold_copy(1, &mut copy, &data[..1000]),
+                generic::adler32_rust(1, &data[..1000])
+            );
+            assert_eq!(copy, &data[..1000]);
+        });
+    }
 
     #[test]
     fn naive_is_fancy_small_inputs() {

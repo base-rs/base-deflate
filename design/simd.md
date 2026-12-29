@@ -6,11 +6,13 @@ base-deflate keeps every SIMD implementation zlib-rs has: AVX2, AVX-512, AVX-512
 
 zlib-rs chose AVX-512 and VPCLMULQDQ when the crate was compiled, with `cfg!(target_feature = …)`, because their intrinsics were unstable before Rust 1.89, and AVX2 and PCLMULQDQ when it ran. base-deflate, whose minimum Rust version is 1.89, chooses all of them at run time, as zlib-rs did AVX2, so a binary built for any x86-64 uses AVX-512 on a CPU that has it.
 
-The choice must not cost anything per call: the 16-byte message, where the fixed costs dominate, is already 25–32% slower than C's zlib-ng. So an implementation is resolved once, when a compressor or decompressor is made or through a function pointer cached on first use, never by a detection check on each call or block. [Interface](interface.md#optimisations) gives the instructions per call before and after, measured under callgrind for 16-byte and 1 KiB messages.
+The choice must not cost anything per call: the 16-byte message, where the fixed costs dominate, is already 25–32% slower than C's zlib-ng. So the CPU is queried once, when the first compressor or decompressor is made, and the answer is kept in one static (`src/cpu_features.rs`). A call that dispatches reads that static and tests a bit, the same cost as loading a cached function pointer, while keeping each implementation inlined where zlib-rs inlined it; it never queries the CPU. A feature enabled at compile time is a constant, so its checks fold away. Before the first compressor or decompressor exists only compile-time features count, which is sound, since every implementation it would choose needs nothing else.
+
+Measured with `perf stat -e instructions:u` (valgrind isn't installed on the benchmark hosts), the instructions per message for 16-byte and 1 KiB messages, raw with context takeover and zlib and gzip one-shot, are within 0.2% of zlib-rs's way of choosing, and up to 1.9% fewer; with the `avx512` feature, 1 KiB gzip and zlib messages decompress in 0.7–1.4% fewer. The pull request that made the change gives the table.
 
 ## Testing
 
-Every implementation is tested directly against the generic one, on the same inputs, by a test that skips itself when the CPU lacks the feature. So one run on a CPU with every feature reaches every path, and coverage doesn't depend on which implementation dispatch picks.
+Every implementation is tested directly against the generic one, on the same inputs, by a test that skips itself when the CPU lacks the feature. Unit tests can also hide levels on their own thread: `cpu_features::test::for_each_level` runs a test once per level the CPU has, each time with that level and those above it hidden, so the `every_level_*` tests reach each implementation through its dispatch, generic fallbacks included, and `every_level_compresses_alike` checks that every level compresses to the same bytes. So one run on a CPU with every feature reaches every path, and coverage doesn't depend on which implementation dispatch picks.
 
 In CI:
 

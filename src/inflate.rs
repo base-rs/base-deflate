@@ -1945,6 +1945,7 @@ unsafe fn init_in(
     allocation_start: NonNull<u8>,
     total_allocation_size: usize,
 ) -> InflateStream<'static> {
+    crate::cpu_features::detect();
     let mut state = State::new(&[], Writer::new(&mut []));
 
     // TODO this can change depending on the used/supported SIMD instructions

@@ -50,8 +50,8 @@ pub fn compare256_quick_slice(src0: &[u8], src1: &[u8]) -> usize {
 fn compare256(src0: &[u8; 256], src1: &[u8; 256]) -> usize {
     #[cfg(feature = "avx512")]
     #[cfg(target_arch = "x86_64")]
-    if cfg!(target_feature = "avx512vl") && cfg!(target_feature = "avx512bw") {
-        // SAFETY: the avx512vl and avx512bw target features are enabled at compile time.
+    if crate::cpu_features::is_enabled_avx512() {
+        // SAFETY: `is_enabled_avx512()` checked the avx512vl and avx512bw target features.
         return unsafe { avx512::compare256(src0, src1) };
     }
 
@@ -86,6 +86,27 @@ fn compare256(src0: &[u8; 256], src1: &[u8; 256]) -> usize {
     }
 
     rust::compare256(src0, src1)
+}
+
+/// Each implementation the CPU runs, through the dispatch, against the generic one, with the
+/// first difference at every position.
+#[test]
+#[cfg_attr(miri, ignore = "slow")]
+fn every_level_matches_generic() {
+    let a: [u8; 256] = core::array::from_fn(|index| (index * 31) as u8);
+    crate::cpu_features::test::for_each_level(|| {
+        for position in 0..=256 {
+            let mut b = a;
+            if position < 256 {
+                b[position] ^= 0x80;
+            }
+            assert_eq!(compare256(&a, &b), rust::compare256(&a, &b), "{position}");
+            assert_eq!(compare256(&a, &b), position);
+            let mut longer = [0; 300];
+            longer[..256].copy_from_slice(&b);
+            assert_eq!(compare256_quick_slice(&a, &longer), position);
+        }
+    });
 }
 
 pub fn compare256_rle_slice(byte: u8, src: &[u8]) -> usize {
@@ -412,14 +433,14 @@ mod avx512 {
 
     #[test]
     fn test_compare256() {
-        if cfg!(target_feature = "avx512vl") && cfg!(target_feature = "avx512bw") {
+        if crate::cpu_features::is_enabled_avx512() {
             let str1 = [b'a'; super::MAX_COMPARE_SIZE];
             let mut str2 = [b'a'; super::MAX_COMPARE_SIZE];
 
             for i in 0..str1.len() {
                 str2[i] = 0;
 
-                // SAFETY: the avx512vl and avx512bw target features are enabled at compile time.
+                // SAFETY: `is_enabled_avx512()` checked the target features at run time.
                 let match_len = unsafe { compare256(&str1, &str2) };
                 assert_eq!(match_len, i);
 

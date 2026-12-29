@@ -366,17 +366,16 @@ impl Accumulator {
             }
 
             #[cfg(feature = "vpclmulqdq")]
-            #[cfg(all(target_feature = "vpclmulqdq", target_feature = "avx512f"))]
-            if src.len() >= 256 {
+            if src.len() >= 256 && crate::cpu_features::is_enabled_vpclmulqdq() {
                 let n;
                 if COPY {
-                    // SAFETY: the vpclmulqdq and avx512f target features are enabled at compile
-                    // time, `src` has at least 256 bytes, and `dst` as many as `src`.
+                    // SAFETY: `is_enabled_vpclmulqdq()` checked the vpclmulqdq and avx512f
+                    // target features, `src` has at least 256 bytes, and `dst` as many as `src`.
                     n = unsafe { self.fold_16_vpclmulqdq_copy(dst, &mut src) };
                     dst = &mut dst[n..];
                 } else {
-                    // SAFETY: the vpclmulqdq and avx512f target features are enabled at compile
-                    // time, and `src` has at least 256 bytes.
+                    // SAFETY: `is_enabled_vpclmulqdq()` checked the vpclmulqdq and avx512f
+                    // target features, and `src` has at least 256 bytes.
                     unsafe { self.fold_16_vpclmulqdq(dst, &mut src, &mut init_crc) };
                 }
             }

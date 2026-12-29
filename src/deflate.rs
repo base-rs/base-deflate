@@ -156,6 +156,7 @@ unsafe fn init_in(
     allocation_start: NonNull<u8>,
     total_allocation_size: usize,
 ) -> DeflateStream<'static> {
+    crate::cpu_features::detect();
     let DeflateConfig {
         level,
         wrap,

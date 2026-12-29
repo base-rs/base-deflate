@@ -87,6 +87,23 @@ mod wasm {
 
 #[cfg(test)]
 mod tests {
+    /// Each implementation the CPU runs, through the dispatch, against the generic one.
+    #[test]
+    fn every_level_matches_generic() {
+        let table: Vec<u16> = (0..1024u32)
+            .map(|index| (index * 7919 % 65536) as u16)
+            .collect();
+        crate::cpu_features::test::for_each_level(|| {
+            for wsize in [0, 1, 256, 4096, 32768, u16::MAX] {
+                let mut a = table.clone();
+                let mut b = table.clone();
+                super::slide_hash_chain(&mut a, wsize);
+                super::rust::slide_hash_chain(&mut b, wsize);
+                assert_eq!(a, b, "{wsize}");
+            }
+        });
+    }
+
     use super::*;
 
     const WSIZE: u16 = 32768;

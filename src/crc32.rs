@@ -140,6 +140,63 @@ impl Crc32Fold {
 mod test {
     use braid::crc32_braid;
 
+    /// Bytes from a xorshift generator, with runs so that matches and literals both occur.
+    fn bytes(size: usize, mut state: u64) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(size);
+        while bytes.len() < size {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let run = (state >> 60) as usize;
+            bytes.extend(core::iter::repeat_n(state as u8, run.max(1)));
+        }
+        bytes.truncate(size);
+        bytes
+    }
+
+    /// Each implementation the CPU runs, through the dispatch, against the braid, at every
+    /// alignment and at sizes around the 16-, 64- and 256-byte folds, in one call, in pieces and
+    /// while copying.
+    #[test]
+    #[cfg_attr(miri, ignore = "slow")]
+    fn every_level_matches_braid() {
+        let data = bytes(8_000, 0x2545_f491_4f6c_dd1d);
+        crate::cpu_features::test::for_each_level(|| {
+            for offset in 0..64 {
+                for size in [
+                    0, 1, 15, 16, 31, 47, 63, 64, 65, 255, 256, 257, 511, 1000, 4097,
+                ] {
+                    let data = &data[offset..][..size];
+                    for start in [0, 0x1234_5678] {
+                        let expected = crc32_braid::<5>(start, data);
+                        assert_eq!(crc32(start, data), expected, "{offset} {size}");
+                    }
+
+                    // As the engine folds a stream: from the initial value, piece by piece.
+                    let mut fold = Crc32Fold::new();
+                    for piece in data.chunks(300) {
+                        fold.fold(piece, 0);
+                    }
+                    assert_eq!(
+                        fold.finish(),
+                        crc32_braid::<5>(0, data),
+                        "{offset} {size} in pieces"
+                    );
+
+                    let mut copy = vec![0; size];
+                    let mut fold = Crc32Fold::new();
+                    fold.fold_copy(&mut copy, data);
+                    assert_eq!(
+                        fold.finish(),
+                        crc32_braid::<5>(0, data),
+                        "{offset} {size} copied"
+                    );
+                    assert_eq!(copy, data);
+                }
+            }
+        });
+    }
+
     use super::*;
 
     const INPUT: [u8; 1024] = {
