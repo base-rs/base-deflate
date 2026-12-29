@@ -183,7 +183,7 @@ CI runs under Miri, with Stacked Borrows and again with Tree Borrows:
 - the unit tests again with every x86-64 SIMD feature enabled at compile time, so that the AVX2, AVX-512, PCLMULQDQ and VPCLMULQDQ paths, which Miri can't choose at run time, run too;
 - the integration tests, except those that call zlib-ng directly, which Miri can't run, those that allocate more than Miri can hold, and those marked `slow` or `too slow`.
 
-The tests marked `slow` or `too slow` are mostly the exhaustive ones, which run every level, every split of a message or every byte of a file, and whose code faster tests reach too. Besides those marked earlier, they are the ones Miri's own clock gave more than 100 seconds, eight tests at a time. Under Miri the rest of the integration tests take about two and a half minutes here, out of the 25 the CI step allows.
+The tests marked `slow` or `too slow` are mostly the exhaustive ones, which run every level, every split of a message or every byte of a file, and whose code faster tests reach too. Besides those marked earlier, they are the ones Miri's own clock gave more than 100 seconds, eight tests at a time, and `gzip_name_and_comment_in_pieces`, which Tree Borrows makes ten times slower than Stacked Borrows, 533 seconds here. Under Miri the rest of the integration tests take about two and a half minutes here, out of the 25 the CI step allows.
 
 ## Big-endian aarch64
 

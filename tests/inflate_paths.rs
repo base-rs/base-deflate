@@ -181,6 +181,7 @@ fn stepped(
 /// field is left half read when the input runs out, and the comment is reached by a call with no
 /// input.
 #[test]
+#[cfg_attr(miri, ignore = "slow")]
 fn gzip_name_and_comment_in_pieces() {
     let input = &LCET10[..2000];
     let options = CompressorOptions {
