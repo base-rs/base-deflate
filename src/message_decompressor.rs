@@ -415,7 +415,13 @@ mod test {
         let read = |decompressor: &mut MessageDecompressor, payload: &[u8]| {
             let mut output = vec![0; 64];
             let mut reported_size = 0;
+            // The messages are 2, 5 and 12 bytes, and the size limit stops the last after 5, so
+            // rooms of 3 bytes take at most 2 calls; any more is a stall, which fails rather than
+            // hangs.
+            let mut calls = 0;
             loop {
+                calls += 1;
+                assert!(calls <= 16, "the decompressor stalled");
                 let room = &mut output[reported_size..reported_size + 3];
                 let progress = decompressor.decompress_message([payload], room)?;
                 reported_size += progress.written_size;
