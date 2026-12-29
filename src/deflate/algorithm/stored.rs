@@ -13,7 +13,8 @@
 use crate::{
     DeflateFlush,
     deflate::{
-        BlockState, DeflateStream, MAX_STORED, flush_pending, read_buf_window, zng_tr_stored_block,
+        BlockState, DeflateStream, Ending, MAX_STORED, flush_pending, read_buf_window,
+        zng_tr_stored_block,
     },
 };
 
@@ -183,12 +184,11 @@ pub fn deflate_stored(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockS
     }
 
     // If flushing and all input has been consumed, then done.
-    if flush != DeflateFlush::NoFlush
-        && flush != DeflateFlush::Finish
+    if let Some(Ending::Block(kind)) = flush.ending()
         && stream.avail_in == 0
         && stream.state.strstart as isize == stream.state.block_start
     {
-        return BlockState::BlockDone;
+        return BlockState::BlockDone(kind);
     }
 
     // Fill the window with any remaining input

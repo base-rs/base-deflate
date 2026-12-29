@@ -11,20 +11,23 @@
 use super::flush_block;
 use crate::{
     DeflateFlush,
-    deflate::{BlockState, DeflateStream, fill_window},
+    deflate::{BlockState, DeflateStream, Ending, fill_window},
 };
 
+// Not inlined, so `run` stays a jump table of tail calls rather than setting up a frame for this
+// algorithm on every call.
+#[inline(never)]
 pub fn deflate_huff(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockState {
-    loop {
+    let ending = loop {
         /* Make sure that we have a literal to write. */
         if stream.state.lookahead == 0 {
             fill_window::<0>(stream);
 
             if stream.state.lookahead == 0 {
-                match flush {
-                    DeflateFlush::NoFlush => return BlockState::NeedMore,
-                    _ => break, /* flush the current block */
-                }
+                let Some(ending) = flush.ending() else {
+                    return BlockState::NeedMore;
+                };
+                break ending; /* flush the current block */
             }
         }
 
@@ -37,18 +40,20 @@ pub fn deflate_huff(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockSta
         if bflush {
             flush_block!(stream, false);
         }
-    }
+    };
 
     stream.state.insert = 0;
 
-    if flush == DeflateFlush::Finish {
-        flush_block!(stream, true);
-        return BlockState::FinishDone;
+    match ending {
+        Ending::Finish => {
+            flush_block!(stream, true);
+            BlockState::FinishDone
+        }
+        Ending::Block(kind) => {
+            if !stream.state.sym_buf.is_empty() {
+                flush_block!(stream, false);
+            }
+            BlockState::BlockDone(kind)
+        }
     }
-
-    if !stream.state.sym_buf.is_empty() {
-        flush_block!(stream, false);
-    }
-
-    BlockState::BlockDone
 }

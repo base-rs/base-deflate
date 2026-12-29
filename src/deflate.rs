@@ -1236,13 +1236,43 @@ const fn rank_flush(f: i8) -> i8 {
 #[derive(Debug)]
 pub(crate) enum BlockState {
     /// block not completed, need more input or more output
-    NeedMore = 0,
-    /// block flush performed
-    BlockDone = 1,
+    NeedMore,
+    /// block flush performed, for the flush that `deflate` then completes
+    BlockDone(BlockFlush),
     /// finish started, need only more output at next deflate
-    FinishStarted = 2,
+    FinishStarted,
     /// finish done, accept no more input or output
-    FinishDone = 3,
+    FinishDone,
+}
+
+/// A flush that ends a block without ending the stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BlockFlush {
+    Partial,
+    Sync,
+    Full,
+    Block,
+}
+
+/// What a flush other than `NoFlush` asks an algorithm to end its block with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ending {
+    Finish,
+    Block(BlockFlush),
+}
+
+impl DeflateFlush {
+    /// How the block ends, or `None` when it needn't.
+    pub(crate) fn ending(self) -> Option<Ending> {
+        match self {
+            DeflateFlush::NoFlush => None,
+            DeflateFlush::PartialFlush => Some(Ending::Block(BlockFlush::Partial)),
+            DeflateFlush::SyncFlush => Some(Ending::Block(BlockFlush::Sync)),
+            DeflateFlush::FullFlush => Some(Ending::Block(BlockFlush::Full)),
+            DeflateFlush::Block => Some(Ending::Block(BlockFlush::Block)),
+            DeflateFlush::Finish => Some(Ending::Finish),
+        }
+    }
 }
 
 // Maximum stored block length in deflate format (not including header).
@@ -2149,19 +2179,18 @@ pub(crate) fn deflate(stream: &mut DeflateStream, flush: DeflateFlush) -> Return
                  * one empty block.
                  */
             }
-            BlockState::BlockDone => {
-                match flush {
-                    DeflateFlush::NoFlush => unreachable!("condition of inner surrounding if"),
-                    DeflateFlush::PartialFlush => {
+            BlockState::BlockDone(kind) => {
+                match kind {
+                    BlockFlush::Partial => {
                         state.bit_writer.align();
                     }
-                    DeflateFlush::SyncFlush => {
+                    BlockFlush::Sync => {
                         // add an empty stored block that is marked as not final. This is useful for
                         // parallel deflate where we want to make sure the intermediate blocks are not
                         // marked as "last block".
                         sync_flush_block(state);
                     }
-                    DeflateFlush::FullFlush => {
+                    BlockFlush::Full => {
                         // add an empty stored block that is marked as not final. This is useful for
                         // parallel deflate where we want to make sure the intermediate blocks are not
                         // marked as "last block".
@@ -2176,8 +2205,7 @@ pub(crate) fn deflate(stream: &mut DeflateStream, flush: DeflateFlush) -> Return
                         state.block_start = 0;
                         state.insert = 0;
                     }
-                    DeflateFlush::Block => { /* fall through */ }
-                    DeflateFlush::Finish => unreachable!("condition of outer surrounding if"),
+                    BlockFlush::Block => { /* fall through */ }
                 }
                 stream.flush_emitted = true;
 

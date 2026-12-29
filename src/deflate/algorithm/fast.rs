@@ -14,23 +14,26 @@ use crate::deflate::hash_calc::StandardHashCalc;
 use crate::{
     DeflateFlush,
     deflate::{
-        BlockState, DeflateStream, MIN_LOOKAHEAD, STD_MIN_MATCH, WANT_MIN_MATCH, fill_window,
+        BlockState, DeflateStream, Ending, MIN_LOOKAHEAD, STD_MIN_MATCH, WANT_MIN_MATCH,
+        fill_window,
     },
 };
 
 pub fn deflate_fast<const B: u32>(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockState {
-    loop {
+    let ending = loop {
         // Make sure that we always have enough lookahead, except
         // at the end of the input file. We need STD_MAX_MATCH bytes
         // for the next match, plus WANT_MIN_MATCH bytes to insert the
         // string following the next match.
         if stream.state.lookahead < MIN_LOOKAHEAD {
             fill_window::<B>(stream);
-            if stream.state.lookahead < MIN_LOOKAHEAD && flush == DeflateFlush::NoFlush {
-                return BlockState::NeedMore;
-            }
-            if stream.state.lookahead == 0 {
-                break; /* flush the current block */
+            if stream.state.lookahead < MIN_LOOKAHEAD {
+                let Some(ending) = flush.ending() else {
+                    return BlockState::NeedMore;
+                };
+                if stream.state.lookahead == 0 {
+                    break ending; /* flush the current block */
+                }
             }
         }
 
@@ -102,7 +105,7 @@ pub fn deflate_fast<const B: u32>(stream: &mut DeflateStream, flush: DeflateFlus
         if bflush {
             flush_block!(stream, false);
         }
-    }
+    };
 
     stream.state.insert = if stream.state.strstart < (STD_MIN_MATCH - 1) {
         stream.state.strstart
@@ -110,14 +113,16 @@ pub fn deflate_fast<const B: u32>(stream: &mut DeflateStream, flush: DeflateFlus
         STD_MIN_MATCH - 1
     };
 
-    if flush == DeflateFlush::Finish {
-        flush_block!(stream, true);
-        return BlockState::FinishDone;
+    match ending {
+        Ending::Finish => {
+            flush_block!(stream, true);
+            BlockState::FinishDone
+        }
+        Ending::Block(kind) => {
+            if !stream.state.sym_buf.is_empty() {
+                flush_block!(stream, false);
+            }
+            BlockState::BlockDone(kind)
+        }
     }
-
-    if !stream.state.sym_buf.is_empty() {
-        flush_block!(stream, false);
-    }
-
-    BlockState::BlockDone
 }

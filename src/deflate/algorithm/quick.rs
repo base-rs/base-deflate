@@ -14,8 +14,8 @@ use crate::deflate::hash_calc::StandardHashCalc;
 use crate::{
     DeflateFlush,
     deflate::{
-        BlockState, BlockType, DeflateStream, MIN_LOOKAHEAD, STD_MAX_MATCH, STD_MIN_MATCH, State,
-        StaticTreeDesc, WANT_MIN_MATCH, fill_window, flush_pending,
+        BlockState, BlockType, DeflateStream, Ending, MIN_LOOKAHEAD, STD_MAX_MATCH, STD_MIN_MATCH,
+        State, StaticTreeDesc, WANT_MIN_MATCH, fill_window, flush_pending,
     },
 };
 
@@ -66,7 +66,7 @@ pub fn deflate_quick<const B: u32>(stream: &mut DeflateStream, flush: DeflateFlu
         quick_start_block!(last);
     }
 
-    loop {
+    let ending = loop {
         if state.bit_writer.pending.pending + State::BIT_BUF_SIZE.div_ceil(8) as usize
             >= state.pending_buf_size()
         {
@@ -84,11 +84,13 @@ pub fn deflate_quick<const B: u32>(stream: &mut DeflateStream, flush: DeflateFlu
             fill_window::<B>(stream);
             state = &mut *stream.state;
 
-            if state.lookahead < MIN_LOOKAHEAD && matches!(flush, DeflateFlush::NoFlush) {
-                return BlockState::NeedMore;
-            }
-            if state.lookahead == 0 {
-                break;
+            if state.lookahead < MIN_LOOKAHEAD {
+                let Some(ending) = flush.ending() else {
+                    return BlockState::NeedMore;
+                };
+                if state.lookahead == 0 {
+                    break ending;
+                }
             }
 
             if state.block_open == 0 {
@@ -151,15 +153,14 @@ pub fn deflate_quick<const B: u32>(stream: &mut DeflateStream, flush: DeflateFlu
         state.bit_writer.emit_lit(StaticTreeDesc::L.static_tree, lc);
         state.strstart += 1;
         state.lookahead -= 1;
-    }
+    };
 
     state.insert = Ord::min(state.strstart, STD_MIN_MATCH - 1);
 
     quick_end_block!(last);
 
-    if last {
-        BlockState::FinishDone
-    } else {
-        BlockState::BlockDone
+    match ending {
+        Ending::Finish => BlockState::FinishDone,
+        Ending::Block(kind) => BlockState::BlockDone(kind),
     }
 }

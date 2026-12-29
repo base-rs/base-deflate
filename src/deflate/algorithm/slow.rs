@@ -13,7 +13,7 @@ use super::flush_block;
 use crate::{
     DeflateFlush,
     deflate::{
-        BlockState, DeflateStream, MIN_LOOKAHEAD, STD_MIN_MATCH, Strategy, WANT_MIN_MATCH,
+        BlockState, DeflateStream, Ending, MIN_LOOKAHEAD, STD_MIN_MATCH, Strategy, WANT_MIN_MATCH,
         fill_window, flush_block_only,
     },
 };
@@ -34,7 +34,7 @@ pub fn deflate_slow<const B: u32>(stream: &mut DeflateStream, flush: DeflateFlus
     let mut match_available = stream.state.match_available;
 
     /* Process the input block. */
-    loop {
+    let ending = loop {
         /* Make sure that we always have enough lookahead, except
          * at the end of the input file. We need STD_MAX_MATCH bytes
          * for the next match, plus WANT_MIN_MATCH bytes to insert the
@@ -42,12 +42,13 @@ pub fn deflate_slow<const B: u32>(stream: &mut DeflateStream, flush: DeflateFlus
          */
         if stream.state.lookahead < MIN_LOOKAHEAD {
             fill_window::<B>(stream);
-            if stream.state.lookahead < MIN_LOOKAHEAD && flush == DeflateFlush::NoFlush {
-                return BlockState::NeedMore;
-            }
-
-            if stream.state.lookahead == 0 {
-                break; /* flush the current block */
+            if stream.state.lookahead < MIN_LOOKAHEAD {
+                let Some(ending) = flush.ending() else {
+                    return BlockState::NeedMore;
+                };
+                if stream.state.lookahead == 0 {
+                    break ending; /* flush the current block */
+                }
             }
         }
 
@@ -147,9 +148,7 @@ pub fn deflate_slow<const B: u32>(stream: &mut DeflateStream, flush: DeflateFlus
             state.strstart += 1;
             state.lookahead -= 1;
         }
-    }
-
-    assert_ne!(flush, DeflateFlush::NoFlush, "no flush?");
+    };
 
     let state = &mut *stream.state;
 
@@ -161,14 +160,16 @@ pub fn deflate_slow<const B: u32>(stream: &mut DeflateStream, flush: DeflateFlus
 
     state.insert = Ord::min(state.strstart, STD_MIN_MATCH - 1);
 
-    if flush == DeflateFlush::Finish {
-        flush_block!(stream, true);
-        return BlockState::FinishDone;
+    match ending {
+        Ending::Finish => {
+            flush_block!(stream, true);
+            BlockState::FinishDone
+        }
+        Ending::Block(kind) => {
+            if !stream.state.sym_buf.is_empty() {
+                flush_block!(stream, false);
+            }
+            BlockState::BlockDone(kind)
+        }
     }
-
-    if !stream.state.sym_buf.is_empty() {
-        flush_block!(stream, false);
-    }
-
-    BlockState::BlockDone
 }
