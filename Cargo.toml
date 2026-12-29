@@ -32,3 +32,6 @@ resolver = "3"
 
 [workspace.metadata.bake]
 manifest = "bake/Cargo.toml"
+
+[patch.crates-io]
+bake-license = { path = "../bake-license" }
