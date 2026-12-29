@@ -1,5 +1,6 @@
 [[contribution]]
 origin = "zlib"
+history = "ead6f425b038de4a274cc51efafa9a968c5cc6cd"
 license = "Zlib"
 time = 2024-01-01
 author = { name = "Trifecta Tech Foundation" }
