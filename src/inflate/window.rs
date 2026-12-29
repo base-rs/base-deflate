@@ -263,13 +263,9 @@ mod test {
         assert_eq!(checksum, 6946835);
 
         // SAFETY: `alloc_window` allocated the buffer with `allocate_zeroed_buffer` for its
-        // length, and the window is not used afterwards.
-        unsafe {
-            crate::allocate::Allocator.deallocate(
-                window.buf.as_mut_slice().as_mut_ptr(),
-                window.buf.as_slice().len(),
-            )
-        }
+        // length, the window's pointer is the allocation's (a slice's pointer would cover only
+        // the slice), and the window is not used afterwards.
+        unsafe { crate::allocate::Allocator.deallocate(window.as_mut_ptr(), window.buf.len()) }
     }
 
     #[test]
@@ -295,13 +291,9 @@ mod test {
         assert_eq!(checksum, 1769481);
 
         // SAFETY: `alloc_window` allocated the buffer with `allocate_zeroed_buffer` for its
-        // length, and the window is not used afterwards.
-        unsafe {
-            crate::allocate::Allocator.deallocate(
-                window.buf.as_mut_slice().as_mut_ptr(),
-                window.buf.as_slice().len(),
-            )
-        }
+        // length, the window's pointer is the allocation's (a slice's pointer would cover only
+        // the slice), and the window is not used afterwards.
+        unsafe { crate::allocate::Allocator.deallocate(window.as_mut_ptr(), window.buf.len()) }
     }
 
     #[test]
@@ -321,10 +313,8 @@ mod test {
         assert_eq!(checksum, 10813485);
 
         // SAFETY: `alloc_window` allocated the buffer with `allocate_zeroed_buffer` for its
-        // length, and the window is not used afterwards.
-        unsafe {
-            crate::allocate::Allocator
-                .deallocate(window.buf.as_mut_slice().as_mut_ptr(), window.buf.len())
-        }
+        // length, the window's pointer is the allocation's (a slice's pointer would cover only
+        // the slice), and the window is not used afterwards.
+        unsafe { crate::allocate::Allocator.deallocate(window.as_mut_ptr(), window.buf.len()) }
     }
 }
