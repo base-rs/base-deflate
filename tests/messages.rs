@@ -468,6 +468,7 @@ fn final_blocks_keep_the_window() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls zlib-ng, which is C")]
 fn zlib_ng_reads_the_messages() {
     let corpus = corpus();
     for (format, messages) in framings() {
@@ -505,6 +506,7 @@ fn zlib_ng_reads_the_messages() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "calls zlib-ng, which is C")]
 fn messages_from_zlib_ng_decompress() {
     // zlib-ng's sync flushes, with the tail stripped as RFC 7692 says.
     let corpus = corpus();

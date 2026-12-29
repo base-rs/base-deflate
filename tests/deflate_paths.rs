@@ -240,6 +240,7 @@ fn partial_flush_after_block_flush_matches_zlib_ng() {
 /// which zlib's callers read as done, and `Compressor` finishes the call having written nothing,
 /// so a caller that loops until it finishes stops.
 #[test]
+#[cfg_attr(miri, ignore = "calls zlib-ng, which is C")]
 fn lower_ranked_flush_after_a_flush_finishes() {
     let options = ng_hash(CompressorOptions::default());
     for (first, second) in [
@@ -271,6 +272,7 @@ fn lower_ranked_flush_after_a_flush_finishes() {
 /// A dictionary at least as large as the window's buffer, twice the window, replaces the history
 /// with its tail: raw streams clear the hash table, zlib streams start with it empty.
 #[test]
+#[cfg_attr(miri, ignore = "calls zlib-ng, which is C")]
 fn dictionary_larger_than_the_window_matches_zlib_ng() {
     let dictionary = &LCET10[10_000..13_000];
     let input = &LCET10[12_000..14_000];
@@ -330,6 +332,7 @@ fn dictionary_larger_than_the_window_matches_zlib_ng() {
 /// With a dictionary, the zlib header has four more bytes, the dictionary's Adler-32, and `bound`
 /// counts them, as zlib-ng's `deflateBound` does.
 #[test]
+#[cfg_attr(miri, ignore = "calls zlib-ng, which is C")]
 fn bound_counts_the_dictionary_id() {
     let options = ng_hash(CompressorOptions::default());
     let mut compressor = Compressor::new(options).unwrap();
@@ -356,6 +359,7 @@ fn bound_counts_the_dictionary_id() {
 /// once done, has nothing more: both finish at once without writing, where zlib-ng returns
 /// `Z_BUF_ERROR`.
 #[test]
+#[cfg_attr(miri, ignore = "calls zlib-ng, which is C")]
 fn calls_with_nothing_to_do_finish_without_writing() {
     let options = ng_hash(CompressorOptions::default());
     for flush in [

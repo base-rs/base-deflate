@@ -87,12 +87,14 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(panic = "abort", ignore = "a panic aborts the tests")]
     #[should_panic(expected = "allocation of zero bytes")]
     fn refuses_empty_allocations() {
         Allocator.allocate_slice_raw::<u8>(0);
     }
 
     #[test]
+    #[cfg_attr(panic = "abort", ignore = "a panic aborts the tests")]
     #[should_panic(expected = "allocation size overflows")]
     fn refuses_overflowing_allocations() {
         Allocator.allocate_slice_raw::<u64>(usize::MAX);

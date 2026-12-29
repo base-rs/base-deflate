@@ -378,6 +378,7 @@ pub mod test {
     }
 
     #[test]
+    #[cfg_attr(target_os = "wasi", ignore = "WASI has no threads")]
     fn levels_hide_features_on_one_thread() {
         let all = super::detected();
         let mut masks = Vec::new();
