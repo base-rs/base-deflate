@@ -1267,9 +1267,10 @@ impl Iterator for Growing {
         self.started = true;
         let pass = self.passes.get();
         self.passes.set(pass + 1);
-        // Too varied to compress much.
+        // Too varied to compress much: 64 bytes, then 256, more than output sized for 64 holds.
+        // Small, because Tree Borrows' cost grows faster than the input.
         Some(
-            (0..64 << (8 * pass))
+            (0..64 << (2 * pass))
                 .map(|i: u32| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
                 .collect(),
         )

@@ -183,7 +183,17 @@ CI runs under Miri, with Stacked Borrows and again with Tree Borrows:
 - the unit tests again with every x86-64 SIMD feature enabled at compile time, so that the AVX2, AVX-512, PCLMULQDQ and VPCLMULQDQ paths, which Miri can't choose at run time, run too;
 - the integration tests, except those that call zlib-ng directly, which Miri can't run, those that allocate more than Miri can hold, and those marked `slow` or `too slow`.
 
-The tests marked `slow` or `too slow` are mostly the exhaustive ones, which run every level, every split of a message or every byte of a file, and whose code faster tests reach too. Besides those marked earlier, they are the ones Miri's own clock gave more than 100 seconds, eight tests at a time, and `gzip_name_and_comment_in_pieces`, which Tree Borrows makes ten times slower than Stacked Borrows, 533 seconds here. Under Miri the rest of the integration tests take about two and a half minutes here, out of the 25 the CI step allows.
+The tests marked `slow` or `too slow` are mostly the exhaustive ones, which run every level, every split of a message or every byte of a file, and whose code faster tests reach too.
+
+A test is marked `slow` when it takes more than two minutes of wall time alone, under either model. Miri's own clock doesn't decide it, because it counts the same work under both models: Tree Borrows costs wall time that the clock doesn't show. `gzip_name_and_comment_in_pieces` is marked for that reason, at 533 seconds under Tree Borrows, on a busier machine, against 18 under Stacked Borrows. To measure, with the host's clock and one test at a time:
+
+```sh
+MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-disable-isolation" cargo +nightly miri test --all-features --test '*' -- -Zunstable-options --report-time --test-threads=1
+```
+
+and again without `-Zmiri-tree-borrows`. Here, the integration tests that run take 373 seconds under Tree Borrows, the slowest `partial_flush_after_block_flush_matches_zlib_ng` at 118, and 99 seconds under Stacked Borrows, the slowest the same test at 8, out of the 25 minutes each CI step allows. A test slow only under Tree Borrows would be ignored there alone, with a `--cfg base_deflate_tree_borrows` set in that step, so that Stacked Borrows still runs it.
+
+Tree Borrows' cost grows faster than the input in the compressor: compressing one piece into output too small for it took 38 seconds for 1 KiB, 221 for 4 KiB and more than 1,500 for 16 KiB, where Stacked Borrows took 2, 5 and about 20, and collecting provenance every 100 basic blocks instead of every 10,000 only halved the 4 KiB case. That is why `pieces_that_grow_panic_and_the_next_message_starts_over` grows its pieces to 256 bytes and not further. It is a lead for [optimisation](interface.md#optimisations), not a finding.
 
 ## Big-endian aarch64
 
