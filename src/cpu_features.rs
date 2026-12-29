@@ -111,50 +111,39 @@ pub fn detect() {
 fn query() -> u32 {
     let mut bits = 0;
 
+    // Each level is set without a branch, so that a CPU's run covers the same code whichever
+    // features it has.
     #[cfg(target_arch = "x86_64")]
     {
         use std::is_x86_feature_detected as has;
-        if has!("avx2") && has!("bmi1") && has!("bmi2") {
-            bits |= bit::AVX2_AND_BMI2;
-        }
-        if has!("avx512f") && has!("avx512bw") && has!("avx512vl") {
-            bits |= bit::AVX512;
-            if has!("avx512vnni") {
-                bits |= bit::AVX512_VNNI;
-            }
-        }
-        if has!("pclmulqdq") && has!("sse4.1") {
-            bits |= bit::PCLMULQDQ;
-            if has!("vpclmulqdq") && has!("avx512f") {
-                bits |= bit::VPCLMULQDQ;
-            }
-        }
+        let avx2 = has!("avx2") & has!("bmi1") & has!("bmi2");
+        let avx512 = has!("avx512f") & has!("avx512bw") & has!("avx512vl");
+        let pclmulqdq = has!("pclmulqdq") & has!("sse4.1");
+        bits |= u32::from(avx2) * bit::AVX2_AND_BMI2;
+        bits |= u32::from(avx512) * bit::AVX512;
+        bits |= u32::from(avx512 & has!("avx512vnni")) * bit::AVX512_VNNI;
+        bits |= u32::from(pclmulqdq) * bit::PCLMULQDQ;
+        bits |= u32::from(pclmulqdq & has!("vpclmulqdq") & has!("avx512f")) * bit::VPCLMULQDQ;
     }
 
     #[cfg(target_arch = "aarch64")]
     {
-        if std::arch::is_aarch64_feature_detected!("neon") {
-            bits |= bit::NEON;
-        }
-        if std::arch::is_aarch64_feature_detected!("crc") {
-            bits |= bit::CRC;
-        }
+        use std::arch::is_aarch64_feature_detected as has;
+        bits |= u32::from(has!("neon")) * bit::NEON;
+        bits |= u32::from(has!("crc")) * bit::CRC;
     }
 
     // FIXME: Remove lsx feature guard once MSRV is 1.89.0 or higher
     #[cfg(all(target_arch = "loongarch64", feature = "lsx"))]
-    if std::arch::is_loongarch_feature_detected!("lsx") {
-        bits |= bit::LSX;
+    {
+        bits |= u32::from(std::arch::is_loongarch_feature_detected!("lsx")) * bit::LSX;
     }
 
     #[cfg(all(target_arch = "powerpc64", feature = "altivec"))]
     {
-        if std::arch::is_powerpc_feature_detected!("altivec") {
-            bits |= bit::ALTIVEC;
-        }
-        if std::arch::is_powerpc_feature_detected!("power9-vector") {
-            bits |= bit::POWER9_VECTOR;
-        }
+        use std::arch::is_powerpc_feature_detected as has;
+        bits |= u32::from(has!("altivec")) * bit::ALTIVEC;
+        bits |= u32::from(has!("power9-vector")) * bit::POWER9_VECTOR;
     }
 
     bits
@@ -217,34 +206,40 @@ pub fn is_enabled_vpclmulqdq() -> bool {
     cfg!(target_arch = "x86_64") && has(bit::PCLMULQDQ | bit::VPCLMULQDQ)
 }
 
+#[cfg(target_arch = "aarch64")]
 #[inline(always)]
 pub fn is_enabled_neon() -> bool {
-    cfg!(target_arch = "aarch64") && has(bit::NEON)
+    has(bit::NEON)
 }
 
+#[cfg(target_arch = "aarch64")]
 #[inline(always)]
 pub fn is_enabled_crc() -> bool {
-    cfg!(target_arch = "aarch64") && has(bit::CRC)
+    has(bit::CRC)
 }
 
+#[cfg(all(target_arch = "loongarch64", feature = "lsx"))]
 #[inline(always)]
 pub fn is_enabled_lsx() -> bool {
-    cfg!(all(target_arch = "loongarch64", feature = "lsx")) && has(bit::LSX)
+    has(bit::LSX)
 }
 
+#[cfg(all(target_arch = "powerpc64", feature = "altivec"))]
 #[inline(always)]
 pub fn is_enabled_altivec() -> bool {
-    cfg!(all(target_arch = "powerpc64", feature = "altivec")) && has(bit::ALTIVEC)
+    has(bit::ALTIVEC)
 }
 
+#[cfg(all(target_arch = "powerpc64", feature = "altivec"))]
 #[inline(always)]
 pub fn is_enabled_power9_vector() -> bool {
-    cfg!(all(target_arch = "powerpc64", feature = "altivec")) && has(bit::POWER9_VECTOR)
+    has(bit::POWER9_VECTOR)
 }
 
+#[cfg(any(target_arch = "wasm32", target_arch = "wasm64"))]
 #[inline(always)]
 pub fn is_enabled_simd128() -> bool {
-    cfg!(all(target_arch = "wasm32", target_feature = "simd128"))
+    cfg!(target_feature = "simd128")
 }
 
 #[cfg(all(test, feature = "std"))]

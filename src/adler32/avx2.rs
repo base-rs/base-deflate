@@ -188,24 +188,27 @@ mod literal_test {
 }
 
 #[cfg(test)]
-#[cfg(target_feature = "avx2")]
 mod test {
     use super::*;
 
     #[test]
     fn empty_input() {
-        let avx2 = adler32_avx2(0, &[]);
-        let rust = crate::adler32::generic::adler32_rust(0, &[]);
+        if crate::cpu_features::is_enabled_avx2_and_bmi2() {
+            let avx2 = adler32_avx2(0, &[]);
+            let rust = crate::adler32::generic::adler32_rust(0, &[]);
 
-        assert_eq!(rust, avx2);
+            assert_eq!(rust, avx2);
+        }
     }
 
     quickcheck::quickcheck! {
         fn adler32_avx2_is_adler32_rust(v: Vec<u8>, start: u32) -> bool {
-            let avx2 = adler32_avx2(start, &v);
-            let rust = crate::adler32::generic::adler32_rust(start, &v);
+            !crate::cpu_features::is_enabled_avx2_and_bmi2() || {
+                let avx2 = adler32_avx2(start, &v);
+                let rust = crate::adler32::generic::adler32_rust(start, &v);
 
-            rust == avx2
+                rust == avx2
+            }
         }
     }
 
@@ -222,13 +225,15 @@ mod test {
 
     #[test]
     fn start_alignment() {
-        // SIMD algorithm is sensitive to alignment;
-        for i in 0..16 {
-            for start in [crate::ADLER32_INITIAL_VALUE as u32, 42] {
-                let avx2 = adler32_avx2(start, &INPUT[i..]);
-                let rust = crate::adler32::generic::adler32_rust(start, &INPUT[i..]);
+        if crate::cpu_features::is_enabled_avx2_and_bmi2() {
+            // SIMD algorithm is sensitive to alignment;
+            for i in 0..16 {
+                for start in [crate::ADLER32_INITIAL_VALUE as u32, 42] {
+                    let avx2 = adler32_avx2(start, &INPUT[i..]);
+                    let rust = crate::adler32::generic::adler32_rust(start, &INPUT[i..]);
 
-                assert_eq!(avx2, rust, "offset = {i}, start = {start}");
+                    assert_eq!(avx2, rust, "offset = {i}, start = {start}");
+                }
             }
         }
     }
@@ -236,11 +241,13 @@ mod test {
     #[test]
     #[cfg_attr(miri, ignore)]
     fn large_input() {
-        const DEFAULT: &[u8] = include_bytes!("../deflate/test-data/paper-100k.pdf");
+        if crate::cpu_features::is_enabled_avx2_and_bmi2() {
+            const DEFAULT: &[u8] = include_bytes!("../deflate/test-data/paper-100k.pdf");
 
-        let avx2 = adler32_avx2(42, DEFAULT);
-        let rust = crate::adler32::generic::adler32_rust(42, DEFAULT);
+            let avx2 = adler32_avx2(42, DEFAULT);
+            let rust = crate::adler32::generic::adler32_rust(42, DEFAULT);
 
-        assert_eq!(avx2, rust);
+            assert_eq!(avx2, rust);
+        }
     }
 }

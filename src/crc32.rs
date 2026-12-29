@@ -310,23 +310,22 @@ mod test {
     #[cfg_attr(not(miri), should_panic)]
     #[cfg_attr(miri, cfg_attr(target_feature = "pclmulqdq", should_panic))]
     fn crc32_fold_oob() {
+        // Without PCLMULQDQ nothing reads past the buffer, so there is nothing to check.
         #[cfg(target_arch = "x86_64")]
-        if !crate::cpu_features::is_enabled_pclmulqdq() {
-            return;
+        if crate::cpu_features::is_enabled_pclmulqdq() {
+            // At least 31 bytes, first clause of assert! in pclmulqdq.rs:252
+            let buf = [0u8; 31 + 16];
+
+            // Force the buffer to be unaligned, such that align_to produces a 1 byte prefix, so
+            // that we hit `before.len() < 4` of pclmulqdq.rs:287 and load an extra m128.
+            let base = buf.as_ptr() as usize;
+            let skip = (15usize.wrapping_sub(base % 16)) & 0xF;
+            let buf = &buf[skip..][..31];
+
+            // Set initial nonzero, second part of the assert!() in pclmulqdq.rs:252.
+            let mut fold = Crc32Fold::new_with_initial(1);
+            fold.fold(buf, 1);
+            let _ = fold.finish();
         }
-
-        // At least 31 bytes, first clause of assert! in pclmulqdq.rs:252
-        let buf = [0u8; 31 + 16];
-
-        // Force the buffer to be unaligned, such that align_to produces a 1 byte prefix, so that
-        // we hit `before.len() < 4` of pclmulqdq.rs:287 and load an extra m128.
-        let base = buf.as_ptr() as usize;
-        let skip = (15usize.wrapping_sub(base % 16)) & 0xF;
-        let buf = &buf[skip..][..31];
-
-        // Set initial nonzero, second part of the assert!() in pclmulqdq.rs:252.
-        let mut fold = Crc32Fold::new_with_initial(1);
-        fold.fold(buf, 1);
-        let _ = fold.finish();
     }
 }
