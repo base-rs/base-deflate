@@ -157,18 +157,18 @@ mod test {
 
     #[test]
     fn empty_input() {
-        if crate::cpu_features::is_enabled_avx512_vnni() {
+        crate::cpu_features::is_enabled_avx512_vnni().then(|| {
             // SAFETY: `is_enabled_avx512_vnni()` checked the target features at run time.
             let avx512 = unsafe { adler32_avx512(0, &[]) };
             let rust = crate::adler32::generic::adler32_rust(0, &[]);
 
             assert_eq!(rust, avx512);
-        }
+        });
     }
 
     #[test]
     fn zero_chunks() {
-        if crate::cpu_features::is_enabled_avx512_vnni() {
+        crate::cpu_features::is_enabled_avx512_vnni().then(|| {
             let input = &[
                 1u8, 39, 76, 148, 0, 58, 0, 14, 255, 59, 1, 229, 1, 83, 5, 84, 207, 152, 188,
             ];
@@ -177,24 +177,24 @@ mod test {
             let rust = crate::adler32::generic::adler32_rust(0, input);
 
             assert_eq!(rust, avx512);
-        }
+        });
     }
 
     #[test]
     fn one_chunk() {
-        if crate::cpu_features::is_enabled_avx512_vnni() {
+        crate::cpu_features::is_enabled_avx512_vnni().then(|| {
             let input: [u8; 85] = core::array::from_fn(|i| i as u8);
             // SAFETY: `is_enabled_avx512_vnni()` checked the target features at run time.
             let avx512 = unsafe { adler32_avx512(0, &input) };
             let rust = crate::adler32::generic::adler32_rust(0, &input);
 
             assert_eq!(rust, avx512);
-        }
+        });
     }
 
     #[test]
     fn foobar() {
-        if crate::cpu_features::is_enabled_avx512_vnni() {
+        crate::cpu_features::is_enabled_avx512_vnni().then(|| {
             let v = vec![
                 0u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 27, 255, 209, 220, 0, 0, 0, 0, 0,
                 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -206,7 +206,7 @@ mod test {
             let rust = crate::adler32::generic::adler32_rust(start, &v);
 
             assert_eq!(rust, avx512);
-        }
+        });
     }
 
     quickcheck::quickcheck! {
@@ -234,7 +234,7 @@ mod test {
 
     #[test]
     fn start_alignment() {
-        if crate::cpu_features::is_enabled_avx512_vnni() {
+        crate::cpu_features::is_enabled_avx512_vnni().then(|| {
             // SIMD algorithm is sensitive to alignment;
             for i in 0..16 {
                 for start in [crate::ADLER32_INITIAL_VALUE as u32, 42] {
@@ -245,13 +245,13 @@ mod test {
                     assert_eq!(avx512, rust, "offset = {i}, start = {start}");
                 }
             }
-        }
+        });
     }
 
     #[test]
     #[cfg_attr(miri, ignore)]
     fn large_input() {
-        if crate::cpu_features::is_enabled_avx512_vnni() {
+        crate::cpu_features::is_enabled_avx512_vnni().then(|| {
             const DEFAULT: &[u8] = include_bytes!("../deflate/test-data/paper-100k.pdf");
 
             // SAFETY: `is_enabled_avx512_vnni()` checked the target features at run time.
@@ -259,6 +259,6 @@ mod test {
             let rust = crate::adler32::generic::adler32_rust(42, DEFAULT);
 
             assert_eq!(avx512, rust);
-        }
+        });
     }
 }

@@ -331,7 +331,7 @@ mod avx2 {
 
     #[test]
     fn test_compare256() {
-        if crate::cpu_features::is_enabled_avx2_and_bmi2() {
+        crate::cpu_features::is_enabled_avx2_and_bmi2().then(|| {
             let str1 = [b'a'; super::MAX_COMPARE_SIZE];
             let mut str2 = [b'a'; super::MAX_COMPARE_SIZE];
 
@@ -344,7 +344,7 @@ mod avx2 {
 
                 str2[i] = b'a';
             }
-        }
+        });
     }
 }
 
@@ -422,7 +422,7 @@ mod avx512 {
 
     #[test]
     fn test_compare256() {
-        if crate::cpu_features::is_enabled_avx512() {
+        crate::cpu_features::is_enabled_avx512().then(|| {
             let str1 = [b'a'; super::MAX_COMPARE_SIZE];
             let mut str2 = [b'a'; super::MAX_COMPARE_SIZE];
 
@@ -435,7 +435,7 @@ mod avx512 {
 
                 str2[i] = b'a';
             }
-        }
+        });
     }
 }
 

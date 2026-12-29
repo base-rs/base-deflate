@@ -193,12 +193,12 @@ mod test {
 
     #[test]
     fn empty_input() {
-        if crate::cpu_features::is_enabled_avx2_and_bmi2() {
+        crate::cpu_features::is_enabled_avx2_and_bmi2().then(|| {
             let avx2 = adler32_avx2(0, &[]);
             let rust = crate::adler32::generic::adler32_rust(0, &[]);
 
             assert_eq!(rust, avx2);
-        }
+        });
     }
 
     quickcheck::quickcheck! {
@@ -225,7 +225,7 @@ mod test {
 
     #[test]
     fn start_alignment() {
-        if crate::cpu_features::is_enabled_avx2_and_bmi2() {
+        crate::cpu_features::is_enabled_avx2_and_bmi2().then(|| {
             // SIMD algorithm is sensitive to alignment;
             for i in 0..16 {
                 for start in [crate::ADLER32_INITIAL_VALUE as u32, 42] {
@@ -235,19 +235,19 @@ mod test {
                     assert_eq!(avx2, rust, "offset = {i}, start = {start}");
                 }
             }
-        }
+        });
     }
 
     #[test]
     #[cfg_attr(miri, ignore)]
     fn large_input() {
-        if crate::cpu_features::is_enabled_avx2_and_bmi2() {
+        crate::cpu_features::is_enabled_avx2_and_bmi2().then(|| {
             const DEFAULT: &[u8] = include_bytes!("../deflate/test-data/paper-100k.pdf");
 
             let avx2 = adler32_avx2(42, DEFAULT);
             let rust = crate::adler32::generic::adler32_rust(42, DEFAULT);
 
             assert_eq!(avx2, rust);
-        }
+        });
     }
 }

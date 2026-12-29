@@ -108,6 +108,8 @@ pub fn detect() {
 /// The levels the CPU has.
 #[cfg(feature = "std")]
 #[cold]
+// Targets without run-time detection add nothing.
+#[allow(unused_mut)]
 fn query() -> u32 {
     let mut bits = 0;
 

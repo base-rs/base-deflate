@@ -7,7 +7,7 @@
 
 // Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
 
-/// Adapted from https://github.com/mcountryman/simd-adler32/blob/main/src/imp/wasm.rs
+//! Adapted from <https://github.com/mcountryman/simd-adler32/blob/main/src/imp/wasm.rs>.
 
 const MOD: u32 = 65521;
 const NMAX: usize = 5552;

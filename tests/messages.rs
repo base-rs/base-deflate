@@ -424,11 +424,45 @@ fn final_blocks_keep_the_window() {
             context_takeover: false,
         },
     ] {
-        let mut decompressor =
-            MessageDecompressor::new(decompressor_options(Format::Raw, None), messages).unwrap();
+        // Every output split, including those inside the first stream's last match, after which
+        // the end of that stream may be decoded from bits already read.
+        for step in 1..=48 {
+            let mut decompressor =
+                MessageDecompressor::new(decompressor_options(Format::Raw, None), messages)
+                    .unwrap();
+            assert_eq!(
+                decompress_message(&mut decompressor, &[&message], step).unwrap(),
+                [&first[..], b" And after it."].concat(),
+                "{step}"
+            );
+        }
+    }
+
+    // A first stream whose end-of-block code, seven bits in a fixed block, lies in the bits left
+    // of the byte that ended its last match: eight nine-bit literals put it there. A call that
+    // finishes the match then ends the stream having read nothing, with the next stream to come.
+    let first: Vec<u8> = (144..152).chain(*b"hello hello hello").collect();
+    let mut compressor = Compressor::new(compressor_options(Format::Raw)).unwrap();
+    compressor.set_dictionary(&first).unwrap();
+    let mut rest = vec![0; 256];
+    let progress = compressor
+        .compress(b" And after it.", &mut rest, Flush::Sync)
+        .unwrap();
+    rest.truncate(progress.written_size - 4);
+    let message = [final_block_stream(&first, b""), rest].concat();
+    for step in 1..=first.len() + 16 {
+        let mut decompressor = MessageDecompressor::new(
+            decompressor_options(Format::Raw, None),
+            Messages {
+                end: OMIT,
+                context_takeover: true,
+            },
+        )
+        .unwrap();
         assert_eq!(
-            decompress_message(&mut decompressor, &[&message], 5).unwrap(),
-            [&first[..], b" And after it."].concat()
+            decompress_message(&mut decompressor, &[&message], step).unwrap(),
+            [&first[..], b" And after it."].concat(),
+            "{step}"
         );
     }
 }
@@ -669,6 +703,95 @@ fn stream_size_limits_count_the_stream() {
 }
 
 #[test]
+fn stream_size_limits_pass_errors_on() {
+    let options = DecompressorOptions {
+        format: Format::Raw,
+        size_limit: Some(5),
+        ..DecompressorOptions::default()
+    };
+    // Invalid data within the limit.
+    let mut decompressor = base_deflate::Decompressor::new(options).unwrap();
+    assert_eq!(
+        decompressor.decompress(b"\xff", &mut [0; 64]),
+        Err(DecompressError::InvalidData {
+            reason: "invalid block type"
+        })
+    );
+
+    // Invalid data just past the limit, found by the byte that checks for more: six literals (the
+    // compressor starts its match one byte into the dictionary's copy), then a match into a
+    // dictionary this decompressor doesn't have.
+    let dictionary = random(300, 5);
+    let mut compressor = Compressor::new(compressor_options(Format::Raw)).unwrap();
+    compressor.set_dictionary(&dictionary).unwrap();
+    let input = [&b"12345"[..], &dictionary[..100]].concat();
+    let mut compressed = vec![0; compressor.bound(input.len())];
+    let progress = compressor
+        .compress(&input, &mut compressed, Flush::Finish)
+        .unwrap();
+    compressed.truncate(progress.written_size);
+    let options = DecompressorOptions {
+        size_limit: Some(6),
+        ..options
+    };
+    let mut decompressor = base_deflate::Decompressor::new(options).unwrap();
+    let mut output = [0; 64];
+    assert_eq!(
+        decompressor.decompress(&compressed, &mut output),
+        Err(DecompressError::InvalidData {
+            reason: "invalid distance too far back"
+        })
+    );
+    assert_eq!(output[..6], input[..6]);
+}
+
+/// A piece longer than the engine takes in one call, 4 GiB, is compressed over several.
+#[test]
+#[cfg(target_pointer_width = "64")]
+#[cfg_attr(miri, ignore = "allocates 8 GiB")]
+fn pieces_beyond_u32_are_compressed_whole() {
+    // Zeroed memory is mapped lazily, so only the pages read or written are touched: all of the
+    // input, which maps the one zero page, and a few of the output's.
+    let input = vec![0u8; (1 << 32) + 1];
+    let mut compressor = MessageCompressor::new(
+        CompressorOptions {
+            level: 1,
+            ..compressor_options(Format::Raw)
+        },
+        Messages {
+            end: OMIT,
+            context_takeover: true,
+        },
+    )
+    .unwrap();
+    let mut output = vec![0; compressor.bound(input.len())];
+    let written_size = compressor
+        .compress_message([&input[..1], &input[1..]], &mut output)
+        .unwrap();
+    output.truncate(written_size);
+
+    let messages = Messages {
+        end: OMIT,
+        context_takeover: true,
+    };
+    let mut decompressor =
+        MessageDecompressor::new(decompressor_options(Format::Raw, None), messages).unwrap();
+    let mut room = vec![0xAA; 1 << 20];
+    let mut total_size = 0u64;
+    loop {
+        let progress = decompressor
+            .decompress_message([&output], &mut room)
+            .unwrap();
+        assert!(room[..progress.written_size].iter().all(|&byte| byte == 0));
+        total_size += progress.written_size as u64;
+        if progress.finished {
+            break;
+        }
+    }
+    assert_eq!(total_size, input.len() as u64);
+}
+
+#[test]
 fn bound_holds_for_every_message() {
     // Each message is new incompressible data, so that context takeover finds nothing in earlier
     // ones, which is the case the bound has to cover.
@@ -801,6 +924,30 @@ fn broken_messages_are_refused() {
             decompressor.reset();
             let output = decompress_message(&mut decompressor, &[payload, payload], 64).unwrap();
             assert_eq!(output, [&corpus[0][..], &corpus[0]].concat());
+        }
+    }
+
+    // A wrong checksum, found however the output is split: with one byte at a time, after the
+    // whole stream has been read, when only output is left.
+    for (format, reason) in [
+        (Format::Zlib, "incorrect data check"),
+        (Format::Gzip, "incorrect data check"),
+    ] {
+        let messages = Messages {
+            end: MessageEnd::Finish,
+            context_takeover: false,
+        };
+        let mut payload = compress_all(format, messages, &corpus[..1]).remove(0);
+        let check = payload.len() - if format == Format::Gzip { 8 } else { 4 };
+        payload[check] ^= 1;
+        for step in [1, 64] {
+            let mut decompressor =
+                MessageDecompressor::new(decompressor_options(format, None), messages).unwrap();
+            assert_eq!(
+                decompress_message(&mut decompressor, &[&payload], step),
+                Err(DecompressError::InvalidData { reason }),
+                "{format:?} {step}"
+            );
         }
     }
 
@@ -1001,9 +1148,23 @@ fn reset_with_reuses_the_allocation() {
         .unwrap();
     assert_eq!(stream.allocation_size(), size);
     assert_eq!(stream.reset_with(largest), Err(OptionsError::Allocation));
+    assert_eq!(
+        stream.reset_with(CompressorOptions {
+            memory_level: 0,
+            ..compressor_options(Format::Raw)
+        }),
+        Err(OptionsError::MemoryLevel)
+    );
     let mut stream =
         base_deflate::Decompressor::new(decompressor_options(Format::Raw, None)).unwrap();
     assert_eq!(stream.reset_with(larger), Err(OptionsError::Allocation));
+    assert_eq!(
+        stream.reset_with(DecompressorOptions {
+            window_bits: 7,
+            ..decompressor_options(Format::Raw, None)
+        }),
+        Err(OptionsError::WindowBits)
+    );
     stream
         .reset_with(decompressor_options(Format::Gzip, Some(5)))
         .unwrap();

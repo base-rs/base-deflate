@@ -560,3 +560,22 @@ pub(crate) const DISTFIX: [Code; 32] = [
     code(22, 5, 193),
     code(64, 5, 0),
 ];
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    /// The tables are built at compile time; built at run time, an entry is the same.
+    #[test]
+    fn code_keeps_its_fields() {
+        assert_eq!(code(96, 7, 0), LENFIX[0]);
+        assert_eq!(
+            code(64, 5, 0),
+            Code {
+                op: 64,
+                bits: 5,
+                val: 0
+            }
+        );
+    }
+}

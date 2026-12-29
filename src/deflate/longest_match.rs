@@ -361,3 +361,45 @@ fn longest_match_help<const SLOW: bool>(
 fn break_matching(state: &State, best_len: usize, match_start: u16) -> (usize, u16) {
     (Ord::min(best_len, state.lookahead), match_start)
 }
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use crate::deflate::{DeflateConfig, DeflateFlush, Strategy, deflate, init};
+
+    /// A chain that reaches the string being matched, or past it, ends the search with what was
+    /// already found: the string can't be its own match.
+    #[test]
+    fn a_match_at_the_string_itself_ends_the_search() {
+        let mut stream = init(DeflateConfig {
+            level: 6,
+            wrap: 0,
+            window_bits: 15,
+            mem_level: 8,
+            hash_bits: 16,
+            strategy: Strategy::Default,
+            omit_sync_flush_tail: false,
+        });
+        let input = b"hello hello hello ".repeat(20);
+        stream.next_in = input.as_ptr().cast_mut();
+        stream.avail_in = input.len() as u32;
+        let mut output = [0u8; 64];
+        stream.next_out = output.as_mut_ptr();
+        stream.avail_out = output.len() as u32;
+        deflate(&mut stream, DeflateFlush::NoFlush);
+        stream.next_in = core::ptr::null_mut();
+        stream.next_out = core::ptr::null_mut();
+
+        let state = &stream.state;
+        assert!(state.strstart > 0 && state.lookahead > 0);
+        let found = (
+            usize::min(STD_MIN_MATCH - 1, state.lookahead),
+            state.match_start,
+        );
+        assert_eq!(state.prev_length, 0);
+        for cur_match in [state.strstart, state.strstart + 1] {
+            assert_eq!(longest_match(state, cur_match as u16), found);
+            assert_eq!(longest_match_slow(state, cur_match as u16), found);
+        }
+    }
+}

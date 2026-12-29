@@ -312,7 +312,7 @@ mod test {
     fn crc32_fold_oob() {
         // Without PCLMULQDQ nothing reads past the buffer, so there is nothing to check.
         #[cfg(target_arch = "x86_64")]
-        if crate::cpu_features::is_enabled_pclmulqdq() {
+        crate::cpu_features::is_enabled_pclmulqdq().then(|| {
             // At least 31 bytes, first clause of assert! in pclmulqdq.rs:252
             let buf = [0u8; 31 + 16];
 
@@ -326,6 +326,6 @@ mod test {
             let mut fold = Crc32Fold::new_with_initial(1);
             fold.fold(buf, 1);
             let _ = fold.finish();
-        }
+        });
     }
 }

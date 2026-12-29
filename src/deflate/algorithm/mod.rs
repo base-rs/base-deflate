@@ -114,3 +114,29 @@ pub static CONFIGURATION_TABLE: [Config; 10] = {
         Config::new(32, 258, 258, 4096, slow::deflate_slow::<0>), // 9 /* max compression */
     ]
 };
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    /// The table is built at compile time; built at run time, a level's entry is the same.
+    #[test]
+    fn config_new_keeps_its_fields() {
+        let config = Config::new(32, 128, 258, 1024, slow::deflate_slow::<0>);
+        let entry = &CONFIGURATION_TABLE[8];
+        assert_eq!(
+            (
+                config.good_length,
+                config.max_lazy,
+                config.nice_length,
+                config.max_chain
+            ),
+            (
+                entry.good_length,
+                entry.max_lazy,
+                entry.nice_length,
+                entry.max_chain
+            )
+        );
+    }
+}

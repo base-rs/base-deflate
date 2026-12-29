@@ -132,14 +132,14 @@ mod tests {
     #[test]
     #[cfg(target_arch = "x86_64")]
     fn test_slide_hash_avx2() {
-        if crate::cpu_features::is_enabled_avx2_and_bmi2() {
+        crate::cpu_features::is_enabled_avx2_and_bmi2().then(|| {
             let mut input = INPUT;
 
             // SAFETY: `is_enabled_avx2_and_bmi2()` checked the target features at run time.
             unsafe { avx2::slide_hash_chain(&mut input, WSIZE) };
 
             assert_eq!(input, OUTPUT);
-        }
+        });
     }
 
     #[test]

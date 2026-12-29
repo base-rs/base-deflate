@@ -141,10 +141,10 @@ impl<'a> Writer<'a> {
             return self.extend_from_window_help::<32>(window, range);
         }
 
+        // SSE2 is part of x86-64, so 16-byte chunks always serve there.
         #[cfg(target_arch = "x86_64")]
-        if crate::cpu_features::is_enabled_sse() {
-            return self.extend_from_window_help::<16>(window, range);
-        }
+        #[allow(clippy::needless_return)]
+        return self.extend_from_window_help::<16>(window, range);
 
         #[cfg(target_arch = "aarch64")]
         if crate::cpu_features::is_enabled_neon() {
@@ -166,6 +166,7 @@ impl<'a> Writer<'a> {
             return self.extend_from_window_help::<16>(window, range);
         }
 
+        #[cfg(not(target_arch = "x86_64"))]
         self.extend_from_window_help::<8>(window, range)
     }
 
@@ -233,10 +234,10 @@ impl<'a> Writer<'a> {
             return self.copy_match_help::<32>(offset_from_end, length);
         }
 
+        // SSE2 is part of x86-64, so 16-byte chunks always serve there.
         #[cfg(target_arch = "x86_64")]
-        if crate::cpu_features::is_enabled_sse() {
-            return self.copy_match_help::<16>(offset_from_end, length);
-        }
+        #[allow(clippy::needless_return)]
+        return self.copy_match_help::<16>(offset_from_end, length);
 
         #[cfg(target_arch = "aarch64")]
         if crate::cpu_features::is_enabled_neon() {
@@ -258,6 +259,7 @@ impl<'a> Writer<'a> {
             return self.copy_match_help::<16>(offset_from_end, length);
         }
 
+        #[cfg(not(target_arch = "x86_64"))]
         self.copy_match_help::<8>(offset_from_end, length)
     }
 
@@ -430,61 +432,48 @@ mod test {
         );
     }
 
+    /// Copies a match with chunks of `W` bytes, and checks it against a byte-by-byte copy.
+    fn test_copy_match_help<const W: usize>(offset_from_end: usize, length: usize) {
+        let mut buf = test_array();
+        let mut writer = Writer {
+            // SAFETY: `buf` is a local array of `buf.len()` elements, used only through the
+            // writer until the writer's last use.
+            buf: unsafe { WeakSliceMut::from_raw_parts_mut(buf.as_mut_ptr(), buf.len()) },
+            filled: M,
+        };
+        writer.copy_match_help::<W>(offset_from_end, length);
+        assert_eq!(writer.filled, M + length);
+
+        let mut naive = test_array();
+        for i in 0..length {
+            naive[M + i] = naive[M - offset_from_end + i];
+        }
+        // SAFETY: `test_array` initializes every element, and the copies are among them.
+        let (buf, naive) = unsafe {
+            (
+                core::mem::transmute::<[MaybeUninit<u8>; 128], [u8; N]>(buf),
+                core::mem::transmute::<[MaybeUninit<u8>; 128], [u8; N]>(naive),
+            )
+        };
+        assert_eq!(
+            buf[M..][..length],
+            naive[M..][..length],
+            "{W} {offset_from_end} {length}"
+        );
+    }
+
+    /// Every chunk width, whichever the dispatch picks: the chunks are plain unaligned copies,
+    /// which need no target features.
     #[test]
-    fn copy_chunk_unchecked() {
-        let offset_from_end = 17;
-        let length = 17;
-
-        macro_rules! helper {
-            ($func:expr) => {
-                let mut buf = test_array();
-                let mut writer = Writer {
-                    // SAFETY: `buf` is a local array of `buf.len()` elements, used only through
-                    // the writer.
-                    buf: unsafe { WeakSliceMut::from_raw_parts_mut(buf.as_mut_ptr(), buf.len()) },
-                    filled: M,
-                };
-
-                $func(&mut writer, offset_from_end, length);
-            };
+    fn copy_match_at_every_width() {
+        for offset_from_end in [1, 2, 3, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64] {
+            for length in [0, 1, 3, 16, 17, 32, 40, 63] {
+                test_copy_match_help::<64>(offset_from_end, length);
+                test_copy_match_help::<32>(offset_from_end, length);
+                test_copy_match_help::<16>(offset_from_end, length);
+                test_copy_match_help::<8>(offset_from_end, length);
+            }
         }
-
-        #[cfg(target_arch = "x86_64")]
-        if crate::cpu_features::is_enabled_avx512() {
-            helper!(Writer::copy_match_help::<64>);
-        }
-
-        #[cfg(target_arch = "x86_64")]
-        if crate::cpu_features::is_enabled_avx2_and_bmi2() {
-            helper!(Writer::copy_match_help::<32>);
-        }
-
-        #[cfg(target_arch = "x86_64")]
-        if crate::cpu_features::is_enabled_sse() {
-            helper!(Writer::copy_match_help::<16>);
-        }
-
-        #[cfg(target_arch = "aarch64")]
-        if crate::cpu_features::is_enabled_neon() {
-            helper!(Writer::copy_match_help::<16>);
-        }
-
-        #[cfg(all(target_arch = "loongarch64", feature = "lsx"))]
-        if crate::cpu_features::is_enabled_lsx() {
-            helper!(Writer::copy_match_help::<16>);
-        }
-
-        #[cfg(all(target_arch = "powerpc64", feature = "altivec"))]
-        if crate::cpu_features::is_enabled_altivec() {
-            helper!(Writer::copy_match_help::<16>);
-        }
-
-        #[cfg(target_arch = "wasm32")]
-        if crate::cpu_features::is_enabled_simd128() {
-            helper!(Writer::copy_match_help::<16>);
-        }
-
-        helper!(Writer::copy_match_help::<8>);
     }
 
     #[test]
