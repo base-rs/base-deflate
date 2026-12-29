@@ -212,8 +212,8 @@ fn read_stream(decompressor: &mut Decompressor, chunks: &[&[u8]], rooms: &mut Ro
 
 /// Whether to check a sample of the splits rather than all of them: under Miri, and where
 /// `BASE_DEFLATE_SAMPLE_SPLITS` is set and not empty, as CI sets it for the architectures it
-/// emulates, since a full run there takes longer than its timeout. The full property is checked
-/// natively.
+/// emulates and on macOS, since a full run there can take longer than its timeout. The full
+/// property is checked natively on Linux x86-64, Windows, aarch64 Linux and i686.
 fn sampled() -> bool {
     cfg!(miri)
         || std::env::var_os("BASE_DEFLATE_SAMPLE_SPLITS").is_some_and(|value| !value.is_empty())
