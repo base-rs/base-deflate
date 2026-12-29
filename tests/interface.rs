@@ -1,3 +1,6 @@
+// Released under the MIT License.
+// Copyright, 2026, by Samuel Williams.
+
 //! The interface's own behaviour: errors, their messages, `Debug`, options and edge cases of the
 //! calls, apart from the engine's compression and decompression.
 
