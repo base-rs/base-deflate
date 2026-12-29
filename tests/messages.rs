@@ -1,3 +1,6 @@
+// Released under the MIT License.
+// Copyright, 2026, by Samuel Williams.
+
 //! The message types: round trips at every fragment and output split, each way a message can end,
 //! context takeover, final blocks, size limits, bounds, errors and zlib-ng's view of the bytes.
 

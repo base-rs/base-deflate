@@ -1,3 +1,6 @@
+// Released under the MIT License.
+// Copyright, 2026, by Samuel Williams.
+
 //! Whether a sync flush's `00 00 ff ff` is part of a message.
 
 /// Whether the `00 00 ff ff` that ends a sync flush is part of each message.

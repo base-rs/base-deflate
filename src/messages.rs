@@ -1,3 +1,6 @@
+// Released under the MIT License.
+// Copyright, 2026, by Samuel Williams.
+
 //! How a message compressor or decompressor frames its messages.
 
 use crate::{Format, MessageEnd, OptionsError, Tail};

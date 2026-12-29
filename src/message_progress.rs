@@ -1,3 +1,6 @@
+// Released under the MIT License.
+// Copyright, 2026, by Samuel Williams.
+
 //! What a call to decompress a message did.
 
 /// What a call to [`MessageDecompressor::decompress_message`](crate::MessageDecompressor::decompress_message)
