@@ -5,7 +5,6 @@ use crate::CRC32_INITIAL_VALUE;
 #[cfg(target_arch = "aarch64")]
 pub(crate) mod acle;
 mod braid;
-mod combine;
 #[cfg(target_arch = "loongarch64")]
 mod loongarch;
 #[cfg(target_arch = "x86_64")]
@@ -14,7 +13,6 @@ mod pclmulqdq;
 #[cfg(feature = "vpclmulqdq")]
 mod vpclmulqdq;
 
-pub use combine::{crc32_combine, crc32_combine_gen, crc32_combine_op};
 
 pub fn crc32(start: u32, buf: &[u8]) -> u32 {
     /* For lens < 64, crc32_braid method is faster. The CRC32 instruction for
@@ -30,10 +28,6 @@ pub fn crc32(start: u32, buf: &[u8]) -> u32 {
 
 fn crc32_braid(start: u32, buf: &[u8]) -> u32 {
     braid::crc32_braid::<5>(start, buf)
-}
-
-pub fn get_crc_table() -> &'static [u32; 256] {
-    braid::get_crc_table()
 }
 
 #[cfg(test)]

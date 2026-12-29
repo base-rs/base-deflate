@@ -67,6 +67,7 @@ pub struct Config {
     pub max_lazy: u16,    /* do not perform lazy search above this match length */
     pub nice_length: u16, /* quit search above this match length */
     pub max_chain: u16,
+    #[expect(dead_code, reason = "kept as upstream has it, so that changes to the table cherry-pick cleanly")]
     pub func: CompressFunc,
 }
 

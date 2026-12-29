@@ -11,9 +11,6 @@ struct Block([u8; 64]);
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Allocator;
 
-/// The allocator every stream uses.
-pub(crate) const RUST: Allocator = Allocator;
-
 impl Allocator {
     /// The number of blocks that hold `len` values of `T`.
     fn blocks<T>(len: usize) -> usize {
@@ -63,27 +60,27 @@ mod tests {
 
     #[test]
     fn allocations_are_aligned() {
-        let pointer = RUST.allocate_slice_raw::<u16>(3);
+        let pointer = Allocator.allocate_slice_raw::<u16>(3);
         assert_eq!(pointer.as_ptr() as usize % 64, 0);
         // SAFETY: the pointer was allocated above, for three `u16`s.
-        unsafe { RUST.deallocate(pointer.as_ptr(), 3) };
+        unsafe { Allocator.deallocate(pointer.as_ptr(), 3) };
 
-        let pointer = RUST.allocate_zeroed_buffer(65).unwrap();
+        let pointer = Allocator.allocate_zeroed_buffer(65).unwrap();
         // SAFETY: the buffer was allocated above, for 65 zeroed bytes.
         assert_eq!(unsafe { core::slice::from_raw_parts(pointer.as_ptr(), 65) }, [0; 65]);
         // SAFETY: the buffer was allocated above, for 65 bytes.
-        unsafe { RUST.deallocate(pointer.as_ptr(), 65) };
+        unsafe { Allocator.deallocate(pointer.as_ptr(), 65) };
     }
 
     #[test]
     #[should_panic(expected = "allocation of zero bytes")]
     fn refuses_empty_allocations() {
-        RUST.allocate_slice_raw::<u8>(0);
+        Allocator.allocate_slice_raw::<u8>(0);
     }
 
     #[test]
     #[should_panic(expected = "allocation size overflows")]
     fn refuses_overflowing_allocations() {
-        RUST.allocate_slice_raw::<u64>(usize::MAX);
+        Allocator.allocate_slice_raw::<u64>(usize::MAX);
     }
 }

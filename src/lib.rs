@@ -117,8 +117,6 @@ pub(crate) const ADLER32_INITIAL_VALUE: usize = 1;
 /// initial crc-32 hash value
 pub(crate) const CRC32_INITIAL_VALUE: u32 = 0;
 
-pub(crate) const DEF_WBITS: i32 = MAX_WBITS;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum DeflateFlush {
     #[default]

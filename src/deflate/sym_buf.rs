@@ -73,11 +73,4 @@ impl<'a> SymBuf<'a> {
         }
     }
 
-    pub(crate) unsafe fn clone_to(&self, ptr: *mut u8) -> Self {
-        unsafe { ptr.copy_from_nonoverlapping(self.buf.as_ptr(), self.buf.len()) };
-        Self {
-            buf: unsafe { WeakSliceMut::from_raw_parts_mut(ptr, self.buf.len()) },
-            filled: self.filled,
-        }
-    }
 }

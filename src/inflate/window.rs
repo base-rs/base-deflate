@@ -20,17 +20,9 @@ pub struct Window<'a> {
 }
 
 impl<'a> Window<'a> {
+    #[cfg(test)]
     pub fn into_raw_parts(self) -> (*mut u8, usize) {
         self.buf.into_raw_parts()
-    }
-
-    pub unsafe fn from_raw_parts(ptr: *mut u8, len: usize) -> Self {
-        Self {
-            buf: unsafe { WeakSliceMut::from_raw_parts_mut(ptr, len) },
-            size: len,
-            have: 0,
-            next: 0,
-        }
     }
 
     pub(crate) unsafe fn from_padded_raw_parts(ptr: *mut u8, len: usize, size: usize) -> Self {
@@ -44,12 +36,14 @@ impl<'a> Window<'a> {
         }
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.buf.is_empty()
     }
 
     /// The size of the underlying buffer. For inflate, use `size` instead. This function is used
     /// in `inflateBack` which does not consider the padding.
+    #[cfg(test)]
     pub fn buffer_size(&self) -> usize {
         assert!(self.buf.len().is_power_of_two());
         self.buf.len()
@@ -67,10 +61,6 @@ impl<'a> Window<'a> {
     /// number of bytes in the window. Saturates at `Self::capacity`.
     pub fn have(&self) -> usize {
         self.have
-    }
-
-    pub unsafe fn set_have(&mut self, have: usize) {
-        self.have = have;
     }
 
     /// Position where the next byte will be written
@@ -100,6 +90,7 @@ impl<'a> Window<'a> {
         self.buf.as_ptr()
     }
 
+    #[cfg(test)]
     pub fn as_mut_ptr(&mut self) -> *mut u8 {
         self.buf.as_mut_ptr()
     }
@@ -185,7 +176,7 @@ impl<'a> Window<'a> {
     }
 
     #[cfg(test)]
-    pub fn new_in(alloc: &crate::inflate::Allocator<'a>, window_bits: usize) -> Option<Self> {
+    pub fn new_in(alloc: &crate::allocate::Allocator, window_bits: usize) -> Option<Self> {
         let len = (1 << window_bits) + Self::padding();
         let ptr = alloc.allocate_zeroed_buffer(len)?;
 
@@ -195,19 +186,6 @@ impl<'a> Window<'a> {
             have: 0,
             next: 0,
         })
-    }
-
-    pub unsafe fn clone_to(&self, ptr: *mut u8, len: usize) -> Self {
-        debug_assert_eq!(self.buf.len(), len);
-
-        unsafe { core::ptr::copy_nonoverlapping(self.buf.as_ptr(), ptr, len) };
-
-        Self {
-            buf: unsafe { WeakSliceMut::from_raw_parts_mut(ptr, len) },
-            size: self.size,
-            have: self.have,
-            next: self.next,
-        }
     }
 
     // padding required so that SIMD operations going out-of-bounds are not a problem
@@ -221,7 +199,7 @@ mod test {
     use super::*;
 
     fn alloc_window(window_bits_log2: usize) -> Window<'static> {
-        let mut window = Window::new_in(&crate::allocate::RUST, window_bits_log2).unwrap();
+        let mut window = Window::new_in(&crate::allocate::Allocator, window_bits_log2).unwrap();
         window.have = 0;
         window.next = 0;
         window
@@ -239,7 +217,7 @@ mod test {
         let (ptr, len) = window.into_raw_parts();
         assert_eq!(ptr.cast_const(), start);
         assert!(len >= size); // >= because the impl is allowed to add padding to the internal buffer
-        unsafe { crate::allocate::RUST.deallocate(ptr, buffer_size) }
+        unsafe { crate::allocate::Allocator.deallocate(ptr, buffer_size) }
     }
 
     #[test]
@@ -265,7 +243,7 @@ mod test {
         assert_eq!(checksum, 6946835);
 
         unsafe {
-            crate::allocate::RUST.deallocate(
+            crate::allocate::Allocator.deallocate(
                 window.buf.as_mut_slice().as_mut_ptr(),
                 window.buf.as_slice().len(),
             )
@@ -295,7 +273,7 @@ mod test {
         assert_eq!(checksum, 1769481);
 
         unsafe {
-            crate::allocate::RUST.deallocate(
+            crate::allocate::Allocator.deallocate(
                 window.buf.as_mut_slice().as_mut_ptr(),
                 window.buf.as_slice().len(),
             )
@@ -319,7 +297,7 @@ mod test {
         assert_eq!(checksum, 10813485);
 
         unsafe {
-            crate::allocate::RUST
+            crate::allocate::Allocator
                 .deallocate(window.buf.as_mut_slice().as_mut_ptr(), window.buf.len())
         }
     }

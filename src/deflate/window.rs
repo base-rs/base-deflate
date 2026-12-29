@@ -17,10 +17,6 @@ impl<'a> Window<'a> {
         Self { buf, window_bits }
     }
 
-    pub fn as_ptr(&self) -> *const u8 {
-        self.buf.as_ptr()
-    }
-
     pub fn capacity(&self) -> usize {
         2 * (1 << self.window_bits)
     }

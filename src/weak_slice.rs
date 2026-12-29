@@ -26,6 +26,7 @@ impl<'a, T> WeakSliceMut<'a, T> {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn into_raw_parts(self) -> (*mut T, usize) {
         (self.ptr, self.len)
     }
@@ -50,6 +51,7 @@ impl<'a, T> WeakSliceMut<'a, T> {
         self.len
     }
 
+    #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -123,9 +125,6 @@ impl<'a> WeakHead<'a> {
         }
     }
 
-    pub(crate) fn as_ptr(&self) -> *const u16 {
-        self.ptr
-    }
 }
 
 /// A mutable reference to a value the stream owns and frees itself, held as a pointer.
@@ -152,9 +151,6 @@ impl<'a, T> WeakRefMut<'a, T> {
         }
     }
 
-    pub(crate) fn as_ptr(&self) -> *mut T {
-        self.ptr.as_ptr()
-    }
 }
 
 impl<T> core::ops::Deref for WeakRefMut<'_, T> {

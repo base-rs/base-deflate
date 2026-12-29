@@ -51,11 +51,6 @@ impl<'a> BitReader<'a> {
     }
 
     #[inline(always)]
-    pub fn as_mut_ptr(&mut self) -> *mut u8 {
-        self.ptr as *mut u8
-    }
-
-    #[inline(always)]
     pub fn as_slice(&self) -> &[u8] {
         let len = self.bytes_remaining();
         // SAFETY: condition of constructing this struct.
@@ -148,34 +143,9 @@ impl<'a> BitReader<'a> {
     }
 
     #[inline(always)]
-    pub fn start_sync_search(&mut self) -> ([u8; 4], usize) {
-        let mut buf = [0u8; 4];
-
-        self.bit_buffer >>= self.bits_used & 7;
-        self.bits_used -= self.bits_used & 7;
-
-        let mut len = 0;
-        while self.bits_used >= 8 {
-            buf[len] = self.bit_buffer as u8;
-            len += 1;
-            self.bit_buffer >>= 8;
-            self.bits_used -= 8;
-        }
-
-        (buf, len)
-    }
-
-    #[inline(always)]
     pub fn init_bits(&mut self) {
         self.bit_buffer = 0;
         self.bits_used = 0;
-    }
-
-    #[inline(always)]
-    pub fn prime(&mut self, bits: u8, value: u64) {
-        let value = value & ((1 << bits) - 1);
-        self.bit_buffer += value << self.bits_used;
-        self.bits_used += bits;
     }
 
     #[inline(always)]

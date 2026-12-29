@@ -1527,25 +1527,6 @@ impl State<'_> {
         return_code
     }
 
-    /// Stored in the `z_stream.data_type` field
-    fn decoding_state(&self) -> i32 {
-        let bit_reader_bits = self.bit_reader.bits_in_buffer() as i32;
-        debug_assert!(bit_reader_bits < 64);
-
-        let last = if self.flags.contains(Flags::IS_LAST_BLOCK) {
-            64
-        } else {
-            0
-        };
-
-        let mode = match self.mode {
-            Mode::Type => 128,
-            Mode::Len_ | Mode::CopyBlock => 256,
-            _ => 0,
-        };
-
-        bit_reader_bits | last | mode
-    }
 }
 
 /// # Safety

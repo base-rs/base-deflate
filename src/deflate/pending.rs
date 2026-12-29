@@ -89,14 +89,4 @@ impl<'a> Pending<'a> {
         }
     }
 
-    pub(crate) unsafe fn clone_to(&self, ptr: *mut u8) -> Self {
-        let ptr = ptr.cast::<MaybeUninit<u8>>();
-        unsafe { ptr.copy_from_nonoverlapping(self.buf.as_ptr(), self.buf.len()) };
-        Self {
-            buf: unsafe { WeakSliceMut::from_raw_parts_mut(ptr, self.buf.len()) },
-            out: self.out,
-            pending: self.pending,
-            _marker: PhantomData,
-        }
-    }
 }
