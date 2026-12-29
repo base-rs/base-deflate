@@ -1,3 +1,11 @@
+// Released under the zlib License.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2024-2025, by Folkert de Vries.
+// Copyright, 2026, by Manish Goregaokar.
+// Copyright, 2026, by Samuel Williams.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
 use core::marker::PhantomData;
 
 /// a mutable "slice" (bundle of pointer and length). The main goal of this type is passing MIRI
@@ -118,13 +126,16 @@ impl<'a> WeakHead<'a> {
         if B == 0 {
             self.as_mut_slice()
         } else {
-            assert_eq!(B, u32::from(self.bits), "hash instance for another table size");
+            assert_eq!(
+                B,
+                u32::from(self.bits),
+                "hash instance for another table size"
+            );
             // SAFETY: the constructor's caller guarantees the table is valid for `1 << bits`
             // entries, which is `1 << B`, and `&mut self` makes this the only access.
             unsafe { core::slice::from_raw_parts_mut(self.ptr, 1 << B) }
         }
     }
-
 }
 
 /// A mutable reference to a value the stream owns and frees itself, held as a pointer.
@@ -150,7 +161,6 @@ impl<'a, T> WeakRefMut<'a, T> {
             _marker: PhantomData,
         }
     }
-
 }
 
 impl<T> core::ops::Deref for WeakRefMut<'_, T> {

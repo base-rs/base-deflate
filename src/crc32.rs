@@ -1,3 +1,18 @@
+// Released under the zlib License.
+// Copyright, 2024, by Ameer Ghani.
+// Copyright, 2024, by Andrei Homescu.
+// Copyright, 2024, by Bram Tweedegolf.
+// Copyright, 2024, by Folkert.
+// Copyright, 2024, by Jonas Kruckenberg.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2024-2026, by Folkert de Vries.
+// Copyright, 2025, by Brian Pane.
+// Copyright, 2025, by Jeff Vander Stoep.
+// Copyright, 2026, by Aelin Reidel.
+// Copyright, 2026, by Samuel Williams.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
 //! The crc32 checksum algorithm.
 
 use crate::CRC32_INITIAL_VALUE;
@@ -12,7 +27,6 @@ mod pclmulqdq;
 #[cfg(target_arch = "x86_64")]
 #[cfg(feature = "vpclmulqdq")]
 mod vpclmulqdq;
-
 
 pub fn crc32(start: u32, buf: &[u8]) -> u32 {
     /* For lens < 64, crc32_braid method is faster. The CRC32 instruction for

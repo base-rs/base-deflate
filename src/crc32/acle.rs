@@ -1,3 +1,15 @@
+// Released under the zlib License.
+// Copyright, 2024, by Bram Tweedegolf.
+// Copyright, 2024, by Folkert.
+// Copyright, 2024, by Jonas Kruckenberg.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2024-2026, by Ameer Ghani.
+// Copyright, 2024-2026, by Folkert de Vries.
+// Copyright, 2025, by Brian Pane.
+// Copyright, 2026, by Samuel Williams.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
 //! # Safety
 //!
 //! The functions in this module must only be executed on an ARM system with the CRC feature.

@@ -1,9 +1,14 @@
+// Released under the MIT License.
+// Copyright, 2026, by Samuel Williams.
+
 //! Decompresses a stream.
 
 use core::mem::MaybeUninit;
 
 use crate::inflate::{self, InflateStream};
-use crate::{DecompressError, DecompressorOptions, Format, InflateFlush, OptionsError, Progress, ReturnCode};
+use crate::{
+    DecompressError, DecompressorOptions, Format, InflateFlush, OptionsError, Progress, ReturnCode,
+};
 
 /// Decompresses DEFLATE, raw or in the zlib or gzip format.
 ///
@@ -67,7 +72,11 @@ impl Decompressor {
     /// [`Progress::finished`] says the stream has ended; the call reads no input after its end.
     /// Given more input after that, a gzip decompressor reads it as the next member, and any other
     /// returns [`DecompressError::InvalidData`].
-    pub fn decompress(&mut self, input: &[u8], output: &mut [u8]) -> Result<Progress, DecompressError> {
+    pub fn decompress(
+        &mut self,
+        input: &[u8],
+        output: &mut [u8],
+    ) -> Result<Progress, DecompressError> {
         // SAFETY: `MaybeUninit<u8>` has the layout of `u8`, and the decompressor writes only
         // initialized bytes, so `output` stays initialized.
         let output = unsafe { &mut *(output as *mut [u8] as *mut [MaybeUninit<u8>]) };

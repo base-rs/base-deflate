@@ -1,3 +1,6 @@
+// Released under the MIT License.
+// Copyright, 2026, by Samuel Williams.
+
 //! What a call to `Compressor::compress` ends with.
 
 use crate::DeflateFlush;

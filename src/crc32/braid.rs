@@ -1,3 +1,14 @@
+// Released under the zlib License.
+// Copyright, 2024, by Ameer Ghani.
+// Copyright, 2024, by Andrei Homescu.
+// Copyright, 2024, by Folkert.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2024-2025, by Folkert de Vries.
+// Copyright, 2026, by Parker Loflin.
+// Copyright, 2026, by Samuel Williams.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
 // Several implementations of CRC-32:
 // * A naive byte-granularity approach
 // * A word-sized approach that processes a usize word at a time

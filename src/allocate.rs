@@ -1,3 +1,16 @@
+// Released under the zlib License.
+// Copyright, 2024, by Folkert.
+// Copyright, 2024, by Jonas Kruckenberg.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2024, by bjorn3.
+// Copyright, 2024-2026, by Folkert de Vries.
+// Copyright, 2025, by Brian Pane.
+// Copyright, 2026, by Alexander Kjäll.
+// Copyright, 2026, by Alexandr Yusuk.
+// Copyright, 2026, by Samuel Williams.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
 //! The streams' allocations, from the global allocator, aligned for SIMD access.
 
 use alloc::boxed::Box;
@@ -67,7 +80,10 @@ mod tests {
 
         let pointer = Allocator.allocate_zeroed_buffer(65).unwrap();
         // SAFETY: the buffer was allocated above, for 65 zeroed bytes.
-        assert_eq!(unsafe { core::slice::from_raw_parts(pointer.as_ptr(), 65) }, [0; 65]);
+        assert_eq!(
+            unsafe { core::slice::from_raw_parts(pointer.as_ptr(), 65) },
+            [0; 65]
+        );
         // SAFETY: the buffer was allocated above, for 65 bytes.
         unsafe { Allocator.deallocate(pointer.as_ptr(), 65) };
     }

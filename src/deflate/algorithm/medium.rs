@@ -1,12 +1,21 @@
+// Released under the zlib License.
+// Copyright, 2024, by Folkert.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2024-2026, by Folkert de Vries.
+// Copyright, 2025-2026, by Brian Pane.
+// Copyright, 2026, by Samuel Williams.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
 #![forbid(unsafe_code)]
 
 use super::flush_block;
 use crate::deflate::hash_calc::StandardHashCalc;
 use crate::{
-    deflate::{
-        fill_window, BlockState, DeflateStream, State, MIN_LOOKAHEAD, STD_MIN_MATCH, WANT_MIN_MATCH,
-    },
     DeflateFlush,
+    deflate::{
+        BlockState, DeflateStream, MIN_LOOKAHEAD, STD_MIN_MATCH, State, WANT_MIN_MATCH, fill_window,
+    },
 };
 
 pub fn deflate_medium<const B: u32>(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockState {
@@ -222,7 +231,10 @@ fn insert_match<const B: u32>(state: &mut State, mut m: Match) {
             if m.strstart + m.match_length > m.orgstart {
                 state.insert_string::<B>(m.strstart as usize, m.match_length as usize);
             } else {
-                state.insert_string::<B>(m.strstart as usize, (m.orgstart - m.strstart + 1) as usize);
+                state.insert_string::<B>(
+                    m.strstart as usize,
+                    (m.orgstart - m.strstart + 1) as usize,
+                );
             }
         }
         return;
@@ -240,7 +252,10 @@ fn insert_match<const B: u32>(state: &mut State, mut m: Match) {
             if m.strstart + m.match_length > m.orgstart {
                 state.insert_string::<B>(m.strstart as usize, m.match_length as usize);
             } else {
-                state.insert_string::<B>(m.strstart as usize, (m.orgstart - m.strstart + 1) as usize);
+                state.insert_string::<B>(
+                    m.strstart as usize,
+                    (m.orgstart - m.strstart + 1) as usize,
+                );
             }
         } else if m.orgstart < m.strstart + m.match_length {
             state.insert_string::<B>(
@@ -253,7 +268,10 @@ fn insert_match<const B: u32>(state: &mut State, mut m: Match) {
         m.match_length = 0;
 
         if (m.strstart as usize) >= (STD_MIN_MATCH - 2) {
-            StandardHashCalc::quick_insert_string::<B>(state, m.strstart as usize + 2 - STD_MIN_MATCH);
+            StandardHashCalc::quick_insert_string::<B>(
+                state,
+                m.strstart as usize + 2 - STD_MIN_MATCH,
+            );
         }
 
         /* If lookahead < WANT_MIN_MATCH, ins_h is garbage, but it does not

@@ -1,3 +1,15 @@
+// Released under the zlib License.
+// Copyright, 2024, by Folkert.
+// Copyright, 2024, by Jonas Kruckenberg.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2024-2026, by Folkert de Vries.
+// Copyright, 2025, by Fabian Grünbichler.
+// Copyright, 2026, by Anuraag Agrawal.
+// Copyright, 2026, by Brian Pane.
+// Copyright, 2026, by Samuel Williams.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
 use crate::{
     adler32::{adler32, adler32_fold_copy},
     crc32::Crc32Fold,

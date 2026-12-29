@@ -1,6 +1,14 @@
+// Released under the zlib License.
+// Copyright, 2024, by Folkert.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2024-2026, by Folkert de Vries.
+// Copyright, 2026, by Samuel Williams.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
 use crate::{
-    deflate::{BlockState, DeflateStream, Strategy},
     DeflateFlush,
+    deflate::{BlockState, DeflateStream, Strategy},
 };
 
 use self::{huff::deflate_huff, rle::deflate_rle, stored::deflate_stored};
@@ -67,7 +75,10 @@ pub struct Config {
     pub max_lazy: u16,    /* do not perform lazy search above this match length */
     pub nice_length: u16, /* quit search above this match length */
     pub max_chain: u16,
-    #[expect(dead_code, reason = "kept as upstream has it, so that changes to the table cherry-pick cleanly")]
+    #[expect(
+        dead_code,
+        reason = "kept as upstream has it, so that changes to the table cherry-pick cleanly"
+    )]
     pub func: CompressFunc,
 }
 
@@ -92,8 +103,8 @@ impl Config {
 pub static CONFIGURATION_TABLE: [Config; 10] = {
     [
         Config::new(0, 0, 0, 0, stored::deflate_stored), // 0 /* store only */
-        Config::new(0, 0, 0, 0, quick::deflate_quick::<0>),   // 1
-        Config::new(4, 4, 8, 4, fast::deflate_fast::<0>),     // 2 /* max speed, no lazy matches */
+        Config::new(0, 0, 0, 0, quick::deflate_quick::<0>), // 1
+        Config::new(4, 4, 8, 4, fast::deflate_fast::<0>), // 2 /* max speed, no lazy matches */
         Config::new(4, 6, 16, 6, medium::deflate_medium::<0>), // 3
         Config::new(4, 12, 32, 24, medium::deflate_medium::<0>), // 4 /* lazy matches */
         Config::new(8, 16, 32, 32, medium::deflate_medium::<0>), // 5

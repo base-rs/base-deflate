@@ -1,3 +1,10 @@
+// Released under the zlib License.
+// Copyright, 2024, by Folkert.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2026, by Samuel Williams.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
 use crate::Code;
 
 const fn code(op: u8, bits: u8, val: u16) -> Code {

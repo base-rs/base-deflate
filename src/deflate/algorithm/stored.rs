@@ -1,8 +1,20 @@
+// Released under the zlib License.
+// Copyright, 2024, by Ameer Ghani.
+// Copyright, 2024, by Folkert.
+// Copyright, 2024, by Jonas Kruckenberg.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2024, by bjorn3.
+// Copyright, 2024-2026, by Folkert de Vries.
+// Copyright, 2026, by Koi.
+// Copyright, 2026, by Samuel Williams.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
 use crate::{
-    deflate::{
-        flush_pending, read_buf_window, zng_tr_stored_block, BlockState, DeflateStream, MAX_STORED,
-    },
     DeflateFlush,
+    deflate::{
+        BlockState, DeflateStream, MAX_STORED, flush_pending, read_buf_window, zng_tr_stored_block,
+    },
 };
 
 pub fn deflate_stored(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockState {

@@ -1,12 +1,20 @@
+// Released under the zlib License.
+// Copyright, 2024, by Folkert.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2026, by Folkert de Vries.
+// Copyright, 2026, by Samuel Williams.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
 #![forbid(unsafe_code)]
 
 use super::flush_block;
 use crate::{
-    deflate::{
-        compare256::compare256_rle_slice, fill_window, BlockState, DeflateStream, MIN_LOOKAHEAD,
-        STD_MAX_MATCH, STD_MIN_MATCH,
-    },
     DeflateFlush,
+    deflate::{
+        BlockState, DeflateStream, MIN_LOOKAHEAD, STD_MAX_MATCH, STD_MIN_MATCH,
+        compare256::compare256_rle_slice, fill_window,
+    },
 };
 
 pub fn deflate_rle(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockState {

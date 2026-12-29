@@ -1,3 +1,11 @@
+// Released under the zlib License.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2026, by Aelin Reidel.
+// Copyright, 2026, by Folkert de Vries.
+// Copyright, 2026, by Samuel Williams.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
 use super::combine::{multmodp, x2nmodp};
 
 // The constants here are taken from the AArch64 implementation.

@@ -1,3 +1,6 @@
+// Released under the MIT License.
+// Copyright, 2026, by Samuel Williams.
+
 //! How the compressor searches for matches.
 
 use crate::deflate;

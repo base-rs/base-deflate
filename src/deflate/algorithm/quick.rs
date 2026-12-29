@@ -1,12 +1,22 @@
+// Released under the zlib License.
+// Copyright, 2024, by Folkert.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2024-2025, by Brian Pane.
+// Copyright, 2024-2026, by Folkert de Vries.
+// Copyright, 2026, by Aadharsh Pannirselvam.
+// Copyright, 2026, by Samuel Williams.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
 #![forbid(unsafe_code)]
 
 use crate::deflate::hash_calc::StandardHashCalc;
 use crate::{
-    deflate::{
-        fill_window, flush_pending, BlockState, BlockType, DeflateStream, State, StaticTreeDesc,
-        MIN_LOOKAHEAD, STD_MAX_MATCH, STD_MIN_MATCH, WANT_MIN_MATCH,
-    },
     DeflateFlush,
+    deflate::{
+        BlockState, BlockType, DeflateStream, MIN_LOOKAHEAD, STD_MAX_MATCH, STD_MIN_MATCH, State,
+        StaticTreeDesc, WANT_MIN_MATCH, fill_window, flush_pending,
+    },
 };
 
 pub fn deflate_quick<const B: u32>(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockState {
@@ -104,7 +114,8 @@ pub fn deflate_quick<const B: u32>(stream: &mut DeflateStream, flush: DeflateFlu
                 let str_start = &state.window.filled()[state.strstart..];
                 first_four_bytes!(str_start, 0)
             };
-            let hash_head = StandardHashCalc::quick_insert_value::<B>(state, state.strstart, str_val);
+            let hash_head =
+                StandardHashCalc::quick_insert_value::<B>(state, state.strstart, str_val);
             let dist = state.strstart as isize - hash_head as isize;
 
             if dist <= state.max_dist() as isize && dist > 0 {

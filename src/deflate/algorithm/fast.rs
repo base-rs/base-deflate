@@ -1,12 +1,21 @@
+// Released under the zlib License.
+// Copyright, 2024, by Folkert.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2025, by Brian Pane.
+// Copyright, 2026, by Folkert de Vries.
+// Copyright, 2026, by Samuel Williams.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
 #![forbid(unsafe_code)]
 
 use super::flush_block;
 use crate::deflate::hash_calc::StandardHashCalc;
 use crate::{
-    deflate::{
-        fill_window, BlockState, DeflateStream, MIN_LOOKAHEAD, STD_MIN_MATCH, WANT_MIN_MATCH,
-    },
     DeflateFlush,
+    deflate::{
+        BlockState, DeflateStream, MIN_LOOKAHEAD, STD_MIN_MATCH, WANT_MIN_MATCH, fill_window,
+    },
 };
 
 pub fn deflate_fast<const B: u32>(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockState {

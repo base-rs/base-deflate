@@ -1,6 +1,19 @@
+// Released under the zlib License.
+// Copyright, 2024, by Ameer Ghani.
+// Copyright, 2024, by Bram Tweedegolf.
+// Copyright, 2024, by Folkert.
+// Copyright, 2024, by Jonas Kruckenberg.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2024-2025, by Brian Pane.
+// Copyright, 2024-2025, by Folkert de Vries.
+// Copyright, 2026, by Manish Goregaokar.
+// Copyright, 2026, by Samuel Williams.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
 #![forbid(unsafe_code)]
 
-use crate::deflate::{State, STD_MIN_MATCH};
+use crate::deflate::{STD_MIN_MATCH, State};
 
 /// The hash's bits: the constant `B`, or the table's own when `B` is 0. A `B` other than 0 must be
 /// the table's bits, which [`WeakHead::as_mut_slice_for`] checks before any access.

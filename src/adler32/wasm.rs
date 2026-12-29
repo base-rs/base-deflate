@@ -1,3 +1,12 @@
+// Released under the zlib License.
+// Copyright, 2024, by Ameer Ghani.
+// Copyright, 2024, by Folkert de Vries.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2025, by Sebastian Toro.
+// Copyright, 2026, by Samuel Williams.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
 /// Adapted from https://github.com/mcountryman/simd-adler32/blob/main/src/imp/wasm.rs
 
 const MOD: u32 = 65521;

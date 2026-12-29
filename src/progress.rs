@@ -1,3 +1,6 @@
+// Released under the MIT License.
+// Copyright, 2026, by Samuel Williams.
+
 //! What a stream call did.
 
 /// What a call to [`Compressor::compress`](crate::Compressor::compress) or

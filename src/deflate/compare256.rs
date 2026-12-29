@@ -1,3 +1,17 @@
+// Released under the zlib License.
+// Copyright, 2024, by Ameer Ghani.
+// Copyright, 2024, by Folkert.
+// Copyright, 2024, by Jonas Kruckenberg.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2024-2026, by Folkert de Vries.
+// Copyright, 2025, by Zachary Dremann.
+// Copyright, 2026, by Aadharsh Pannirselvam.
+// Copyright, 2026, by Aelin Reidel.
+// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026, by Sergey "Shnatsel" Davidoff.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
 #[cfg(test)]
 const MAX_COMPARE_SIZE: usize = 256;
 
@@ -316,7 +330,7 @@ mod avx2 {
 #[cfg(target_arch = "x86_64")]
 mod avx512 {
     use core::arch::x86_64::{
-        _mm512_cmpeq_epu8_mask, _mm512_loadu_si512, _mm_cmpeq_epu8_mask, _mm_loadu_si128,
+        _mm_cmpeq_epu8_mask, _mm_loadu_si128, _mm512_cmpeq_epu8_mask, _mm512_loadu_si512,
     };
 
     /// # Safety

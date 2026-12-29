@@ -1,7 +1,16 @@
+// Released under the zlib License.
+// Copyright, 2024, by Brian Pane.
+// Copyright, 2024, by Folkert.
+// Copyright, 2024, by Folkert de Vries.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2026, by Samuel Williams.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
 #![forbid(unsafe_code)]
 
 use crate::deflate::{
-    Value, DIST_CODE_LEN, D_CODES, LENGTH_CODES, L_CODES, STD_MAX_MATCH, STD_MIN_MATCH,
+    D_CODES, DIST_CODE_LEN, L_CODES, LENGTH_CODES, STD_MAX_MATCH, STD_MIN_MATCH, Value,
 };
 
 const fn h(freq: u16, code: u16) -> Value {

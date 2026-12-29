@@ -1,12 +1,31 @@
+// Released under the zlib License.
+// Copyright, 2024, by Ameer Ghani.
+// Copyright, 2024, by Bram Tweedegolf.
+// Copyright, 2024, by Folkert.
+// Copyright, 2024, by Jonas Kruckenberg.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2024-2026, by Brian Pane.
+// Copyright, 2024-2026, by Folkert de Vries.
+// Copyright, 2025, by Fabian Grünbichler.
+// Copyright, 2026, by Aelin Reidel.
+// Copyright, 2026, by Alexander Kjäll.
+// Copyright, 2026, by Anton Yarkov.
+// Copyright, 2026, by Koi.
+// Copyright, 2026, by Kyle Lippincott.
+// Copyright, 2026, by Mrmaxmeier.
+// Copyright, 2026, by Samuel Williams.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
 use core::{mem::MaybeUninit, ptr::NonNull};
 
 use crate::{
+    ADLER32_INITIAL_VALUE, CRC32_INITIAL_VALUE, DeflateFlush, MAX_WBITS, ReturnCode,
     adler32::adler32,
     allocate::Allocator,
     crc32::Crc32Fold,
     trace,
     weak_slice::{WeakHead, WeakRefMut, WeakSliceMut},
-    DeflateFlush, ReturnCode, ADLER32_INITIAL_VALUE, CRC32_INITIAL_VALUE, MAX_WBITS,
 };
 
 use self::{
@@ -1811,8 +1830,7 @@ fn build_bl_tree(state: &mut State) -> usize {
     state.opt_len += 3 * (max_blindex + 1) + 5 + 5 + 4;
     trace!(
         "\ndyn trees: dyn {}, stat {}",
-        state.opt_len,
-        state.static_len
+        state.opt_len, state.static_len
     );
 
     max_blindex
@@ -1848,8 +1866,7 @@ fn zng_tr_flush_block(
 
             trace!(
                 "\nlit data: dyn {}, stat {}",
-                state.opt_len,
-                state.static_len
+                state.opt_len, state.static_len
             );
         }
 
@@ -1861,8 +1878,7 @@ fn zng_tr_flush_block(
 
             trace!(
                 "\ndist data: dyn {}, stat {}",
-                state.opt_len,
-                state.static_len
+                state.opt_len, state.static_len
             );
         }
 
@@ -2484,4 +2500,3 @@ impl DeflateAllocOffsets {
         }
     }
 }
-

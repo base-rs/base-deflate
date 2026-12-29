@@ -1,3 +1,10 @@
+// Released under the zlib License.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2026, by Aelin Reidel.
+// Copyright, 2026, by Samuel Williams.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
 //! # Safety
 //!
 //! The functions in this module should only be executed on loongarch machines with the LSX
@@ -9,8 +16,8 @@ use core::arch::loongarch64::{
 };
 
 use crate::adler32::{
-    generic::{adler32_len_1, adler32_len_16},
     BASE, NMAX,
+    generic::{adler32_len_1, adler32_len_16},
 };
 
 const TAPS: [m128i; 16] = unsafe {

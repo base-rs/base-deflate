@@ -1,3 +1,15 @@
+// Released under the zlib License.
+// Copyright, 2024, by Andrei Homescu.
+// Copyright, 2024, by Folkert.
+// Copyright, 2024, by Jonas Kruckenberg.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2024-2026, by Folkert de Vries.
+// Copyright, 2026, by Aelin Reidel.
+// Copyright, 2026, by Alexandr Yusuk.
+// Copyright, 2026, by Samuel Williams.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
 #![doc = include_str!("../readme.md")]
 #![cfg_attr(not(feature = "std"), no_std)]
 #![cfg_attr(

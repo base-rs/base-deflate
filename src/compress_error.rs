@@ -1,3 +1,6 @@
+// Released under the MIT License.
+// Copyright, 2026, by Samuel Williams.
+
 //! Why a compressor could not do what it was asked.
 
 use core::fmt;

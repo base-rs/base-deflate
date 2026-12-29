@@ -1,4 +1,17 @@
-use crate::deflate::{Pos, State, MIN_LOOKAHEAD, STD_MAX_MATCH, STD_MIN_MATCH};
+// Released under the zlib License.
+// Copyright, 2024, by Ameer Ghani.
+// Copyright, 2024, by Folkert.
+// Copyright, 2024, by Jonas Kruckenberg.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2024-2025, by Brian Pane.
+// Copyright, 2024-2026, by Folkert de Vries.
+// Copyright, 2026, by Aelin Reidel.
+// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026, by Stefano Di Martino.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
+use crate::deflate::{MIN_LOOKAHEAD, Pos, STD_MAX_MATCH, STD_MIN_MATCH, State};
 
 const EARLY_EXIT_TRIGGER_LEVEL: i8 = 5;
 

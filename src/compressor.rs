@@ -1,9 +1,14 @@
+// Released under the MIT License.
+// Copyright, 2026, by Samuel Williams.
+
 //! Compresses a stream.
 
 use core::mem::MaybeUninit;
 
 use crate::deflate::{self, DeflateStream};
-use crate::{CompressError, CompressorOptions, DeflateFlush, Flush, OptionsError, Progress, ReturnCode};
+use crate::{
+    CompressError, CompressorOptions, DeflateFlush, Flush, OptionsError, Progress, ReturnCode,
+};
 
 /// Compresses DEFLATE, raw or in the zlib or gzip format.
 ///

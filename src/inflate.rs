@@ -1,3 +1,25 @@
+// Released under the zlib License.
+// Copyright, 2024, by Ameer Ghani.
+// Copyright, 2024, by Bram Tweedegolf.
+// Copyright, 2024, by Chandler Griscom.
+// Copyright, 2024, by Folkert.
+// Copyright, 2024, by Jonas Kruckenberg.
+// Copyright, 2024, by Marc Schoolderman.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2024-2026, by Folkert de Vries.
+// Copyright, 2025, by Brian Pane.
+// Copyright, 2025, by bjorn3.
+// Copyright, 2026, by Aelin Reidel.
+// Copyright, 2026, by Anton Yarkov.
+// Copyright, 2026, by Anuraag Agrawal.
+// Copyright, 2026, by Koi.
+// Copyright, 2026, by Kyle Lippincott.
+// Copyright, 2026, by Mrmaxmeier.
+// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026, by peakoshi.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
 #![allow(non_snake_case)] // TODO ultimately remove this
 #![allow(clippy::missing_safety_doc)] // obviously needs to be fixed long-term
 
@@ -14,11 +36,11 @@ use crate::allocate::Allocator;
 use crate::cpu_features::CpuFeatures;
 use crate::weak_slice::WeakRefMut;
 use crate::{
-    adler32::adler32, inflate::writer::Writer, traceln, Code, InflateFlush, ReturnCode, MAX_WBITS,
-    MIN_WBITS,
+    Code, InflateFlush, MAX_WBITS, MIN_WBITS, ReturnCode, adler32::adler32,
+    inflate::writer::Writer, traceln,
 };
 
-use crate::crc32::{crc32, Crc32Fold};
+use crate::crc32::{Crc32Fold, crc32};
 
 pub(crate) use self::window::Window;
 
@@ -26,7 +48,7 @@ pub(crate) use self::window::Window;
 const Z_DEFLATED: i32 = 8;
 use self::{
     bitreader::BitReader,
-    inftrees::{inflate_table, CodeType, InflateTable},
+    inftrees::{CodeType, InflateTable, inflate_table},
 };
 
 const INFLATE_STRICT: bool = false;
@@ -747,7 +769,6 @@ impl State<'_> {
                             break 'blk Mode::Flags;
                         }
 
-
                         // check if zlib header is allowed
                         if (self.wrap & 1) == 0
                             || ((self.bit_reader.bits(8) << 8) + (self.bit_reader.hold() >> 8)) % 31
@@ -804,7 +825,6 @@ impl State<'_> {
                             mode = Mode::Bad;
                             break 'label self.bad("unknown header flags set\0");
                         }
-
 
                         if (self.gzip_flags & 0x0200) != 0 && (self.wrap & 4) != 0 {
                             let b0 = self.bit_reader.bits(8) as u8;
@@ -863,7 +883,6 @@ impl State<'_> {
                                 Ord::min(self.length, self.bit_reader.bytes_remaining());
 
                             if extra_available > 0 {
-
                                 // Checksum
                                 if (self.gzip_flags & 0x0200) != 0 && (self.wrap & 4) != 0 {
                                     let extra_slice =
@@ -968,7 +987,6 @@ impl State<'_> {
                             self.bit_reader.init_bits();
                         }
 
-
                         // compute crc32 checksum if not in raw mode
                         if (self.wrap & 4 != 0) && self.gzip_flags != 0 {
                             self.crc_fold = Crc32Fold::new();
@@ -1033,7 +1051,9 @@ impl State<'_> {
                             }
                             _ => {
                                 // LLVM will optimize this branch away
-                                unreachable!("BitReader::bits(2) only yields a value of two bits, so this match is already exhaustive")
+                                unreachable!(
+                                    "BitReader::bits(2) only yields a value of two bits, so this match is already exhaustive"
+                                )
                             }
                         }
                     }
@@ -1526,7 +1546,6 @@ impl State<'_> {
         // actual logic is in `inflate` itself
         return_code
     }
-
 }
 
 /// # Safety
@@ -1994,12 +2013,7 @@ pub(crate) unsafe fn inflate(stream: &mut InflateStream, flush: InflateFlush) ->
     stream.next_out = state.writer.next_out() as *mut u8;
 
     let valid_mode = |mode| !matches!(mode, Mode::Bad);
-    let not_done = |mode| {
-        !matches!(
-            mode,
-            Mode::Check | Mode::Length | Mode::Bad
-        )
-    };
+    let not_done = |mode| !matches!(mode, Mode::Check | Mode::Length | Mode::Bad);
 
     let must_update_window = state.window.size() != 0
         || (out_written != 0
@@ -2056,4 +2070,3 @@ pub(crate) fn set_dictionary(stream: &mut InflateStream, dictionary: &[u8]) -> R
 
     ReturnCode::Ok
 }
-

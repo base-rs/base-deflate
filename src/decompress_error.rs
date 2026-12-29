@@ -1,3 +1,6 @@
+// Released under the MIT License.
+// Copyright, 2026, by Samuel Williams.
+
 //! Why a decompressor could not go on.
 
 use core::fmt;
@@ -26,7 +29,10 @@ impl fmt::Display for DecompressError {
         match self {
             DecompressError::InvalidData { reason } => write!(formatter, "invalid data: {reason}"),
             DecompressError::DictionaryNeeded { dictionary_id } => {
-                write!(formatter, "the stream needs the dictionary {dictionary_id:#010x}")
+                write!(
+                    formatter,
+                    "the stream needs the dictionary {dictionary_id:#010x}"
+                )
             }
             DecompressError::Dictionary => formatter.write_str("the dictionary can't be used"),
         }
