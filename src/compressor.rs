@@ -147,6 +147,20 @@ impl Compressor {
         if self.stream.state.is_finishing() && (flush != Flush::Finish || !input.is_empty()) {
             return Err(CompressError::Finished);
         }
+        Ok(self.compress_open(input, output, flush))
+    }
+
+    /// As [`Compressor::compress_uninit`], for a stream known to be open: one that hasn't begun
+    /// to finish, or is given `Finish` with no input.
+    pub(crate) fn compress_open(
+        &mut self,
+        input: &[u8],
+        output: &mut [MaybeUninit<u8>],
+        flush: Flush,
+    ) -> Progress {
+        debug_assert!(
+            !self.stream.state.is_finishing() || (flush == Flush::Finish && input.is_empty())
+        );
 
         // A call with no input and the same flush only writes what the last one left behind.
         let repeated = input.is_empty() && flush == self.last_flush;
@@ -204,7 +218,7 @@ impl Compressor {
                 Flush::Finish => self.ended,
                 _ => self.stream.flush_emitted && drained,
             };
-        Ok(progress)
+        progress
     }
 
     /// Sets the dictionary: in the zlib format before the first call to `compress`, and in the raw

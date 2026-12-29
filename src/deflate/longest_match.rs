@@ -110,11 +110,10 @@ fn longest_match_help<const SLOW: bool>(
             // Find a most distant chain starting from scan with index=1 (index=0 corresponds
             // to cur_match). We cannot use s->prev[strstart+1,...] immediately, because
             // these strings are not yet inserted into the hash table.
-            let Some([_cur_match, scan1, scan2, scanrest @ ..]) = scan.get(..best_len + 1) else {
-                // `best_len` is at least `STD_MIN_MATCH`, and at most the lookahead, which `scan`
-                // extends past.
-                unreachable!("invalid scan");
-            };
+            // `best_len` is at least `STD_MIN_MATCH`, and at most the lookahead, which `scan`
+            // extends past.
+            let scan = &scan[..best_len + 1];
+            let (scan1, scan2, scanrest) = (&scan[1], &scan[2], &scan[3..]);
 
             let mut hash = 0;
             hash = state.update_hash::<0>(hash, *scan1 as u32);

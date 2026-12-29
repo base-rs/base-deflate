@@ -124,14 +124,12 @@ pub(crate) enum Mode {
     Bad,
 }
 
+/// Which codes a block's length or distance table is: the fixed ones, or those its header built.
 #[derive(Default, Clone, Copy)]
-#[allow(clippy::enum_variant_names)]
 enum Codes {
     #[default]
     Fixed,
-    Codes,
-    Len,
-    Dist,
+    Built,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -238,7 +236,10 @@ pub(crate) struct State<'a> {
     /// table for dist codes
     dist_table: Table,
 
+    /// The code lengths' code, read only while reading a dynamic block's header, and its root
+    /// table's bits.
     codes_codes: [Code; crate::ENOUGH_LENS],
+    codes_bits: usize,
     len_codes: [Code; crate::ENOUGH_LENS],
     dist_codes: [Code; crate::ENOUGH_DISTS],
 
@@ -321,6 +322,7 @@ impl<'a> State<'a> {
             gzip_flags: 0,
 
             codes_codes: [Code::default(); crate::ENOUGH_LENS],
+            codes_bits: 0,
             len_codes: [Code::default(); crate::ENOUGH_LENS],
             dist_codes: [Code::default(); crate::ENOUGH_DISTS],
 
@@ -332,24 +334,15 @@ impl<'a> State<'a> {
     fn len_table_ref(&self) -> &[Code] {
         match self.len_table.codes {
             Codes::Fixed => &self::inffixed_tbl::LENFIX,
-            Codes::Codes => &self.codes_codes,
-            Codes::Len => &self.len_codes,
-            Codes::Dist => unreachable!("the length table is never the distance codes"),
+            Codes::Built => &self.len_codes,
         }
     }
 
     fn dist_table_ref(&self) -> &[Code] {
         match self.dist_table.codes {
             Codes::Fixed => &self::inffixed_tbl::DISTFIX,
-            Codes::Dist => &self.dist_codes,
-            Codes::Codes | Codes::Len => {
-                unreachable!("the distance table is only the fixed or the distance codes")
-            }
+            Codes::Built => &self.dist_codes,
         }
-    }
-
-    fn len_table_get(&self, index: usize) -> Code {
-        self.len_table_ref()[index]
     }
 
     fn dist_table_get(&self, index: usize) -> Code {
@@ -414,18 +407,14 @@ impl State<'_> {
 
         load!();
 
-        // A block's codes are the fixed ones or those its header built; the code lengths' code
-        // is used only while reading that header.
         let len_table = match self.len_table.codes {
             Codes::Fixed => &self::inffixed_tbl::LENFIX[..],
-            Codes::Len => &self.len_codes,
-            Codes::Codes | Codes::Dist => unreachable!("a block's codes are fixed or built"),
+            Codes::Built => &self.len_codes,
         };
 
         let dist_table = match self.dist_table.codes {
             Codes::Fixed => &self::inffixed_tbl::DISTFIX[..],
-            Codes::Dist => &self.dist_codes,
-            Codes::Codes | Codes::Len => unreachable!("a block's codes are fixed or built"),
+            Codes::Built => &self.dist_codes,
         };
 
         loop {
@@ -997,19 +986,14 @@ impl State<'_> {
 
                                 break 'blk Mode::Table;
                             }
-                            0b11 => {
+                            // `bits(2)` is two bits, so this is 0b11.
+                            _ => {
                                 traceln!("inflate:     invalid block type");
 
                                 self.bit_reader.drop_bits(2);
 
                                 mode = Mode::Bad;
                                 break 'label self.bad("invalid block type\0");
-                            }
-                            _ => {
-                                // LLVM will optimize this branch away
-                                unreachable!(
-                                    "BitReader::bits(2) only yields a value of two bits, so this match is already exhaustive"
-                                )
                             }
                         }
                     }
@@ -1305,8 +1289,7 @@ impl State<'_> {
                         };
 
                         self.next = used;
-                        self.len_table.codes = Codes::Codes;
-                        self.len_table.bits = root;
+                        self.codes_bits = root;
 
                         self.have = 0;
 
@@ -1315,8 +1298,8 @@ impl State<'_> {
                     Mode::CodeLens => {
                         while self.have < self.nlen + self.ndist {
                             let here = loop {
-                                let bits = self.bit_reader.bits(self.len_table.bits);
-                                let here = self.len_table_get(bits as usize);
+                                let bits = self.bit_reader.bits(self.codes_bits);
+                                let here = self.codes_codes[bits as usize];
                                 if here.bits <= self.bit_reader.bits_in_buffer() {
                                     break here;
                                 }
@@ -1402,7 +1385,7 @@ impl State<'_> {
                             break 'label self.bad("invalid literal/lengths set\0");
                         };
 
-                        self.len_table.codes = Codes::Len;
+                        self.len_table.codes = Codes::Built;
                         self.len_table.bits = root;
                         self.next = used;
 
@@ -1418,7 +1401,7 @@ impl State<'_> {
                         };
 
                         self.dist_table.bits = root;
-                        self.dist_table.codes = Codes::Dist;
+                        self.dist_table.codes = Codes::Built;
                         self.next += used;
 
                         break 'blk Mode::Len_;

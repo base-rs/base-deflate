@@ -24,7 +24,11 @@ pub fn deflate_slow<const B: u32>(stream: &mut DeflateStream, flush: DeflateFlus
     let mut dist;
     let mut match_len;
 
-    let use_longest_match_slow = stream.state.max_chain_length > 1024;
+    // The slow search rolls the hash, which is chosen for chains longer than 1024.
+    let use_longest_match_slow = matches!(
+        stream.state.hash_calc_variant,
+        crate::deflate::hash_calc::HashCalcVariant::Roll
+    );
     let valid_distance_range = 1..=stream.state.max_dist() as isize;
 
     let mut match_available = stream.state.match_available;

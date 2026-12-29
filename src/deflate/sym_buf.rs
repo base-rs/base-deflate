@@ -21,12 +21,12 @@ pub(crate) struct SymBuf<'a> {
 impl<'a> SymBuf<'a> {
     #[inline]
     pub fn iter(&self) -> impl Iterator<Item = (u16, u8)> + '_ {
-        self.buf.as_slice()[..self.filled]
-            .chunks_exact(3)
-            .map(|chunk| match *chunk {
-                [dist_low, dist_high, lc] => (u16::from_le_bytes([dist_low, dist_high]), lc),
-                _ => unreachable!("chunks are exactly 3 elements wide"),
-            })
+        // Symbols are 3 bytes each, so `filled` is a multiple of 3.
+        let (symbols, rest) = self.buf.as_slice()[..self.filled].as_chunks::<3>();
+        debug_assert!(rest.is_empty());
+        symbols
+            .iter()
+            .map(|&[dist_low, dist_high, lc]| (u16::from_le_bytes([dist_low, dist_high]), lc))
     }
 
     #[inline]

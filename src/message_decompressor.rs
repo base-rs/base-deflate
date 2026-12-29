@@ -245,11 +245,10 @@ impl MessageDecompressor {
             let progress = self.decompressor.decompress_uninit(data, room)?;
             data = &data[progress.read_size..];
             *written_size += progress.written_size;
-            if data.is_empty() || progress.written_size == room_size {
+            // The engine stops with data and room left only at the end of a stream; the loop
+            // then starts the next stream, or refuses the data after it.
+            if data.is_empty() || progress.written_size == room_size || !progress.finished {
                 return Ok(data_size - data.len());
-            }
-            if progress.read_size == 0 && progress.written_size == 0 {
-                unreachable!("the engine stopped with input and room left");
             }
         }
     }

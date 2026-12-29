@@ -1032,15 +1032,13 @@ impl<'a> State<'a> {
         self.lit_bufsize * 4
     }
 
-    /// Only the rolling hash is updated a byte at a time: `longest_match_slow` and `fill_window`
-    /// call this when `max_chain_length` is above 1024, which is when the rolling hash is chosen.
+    /// Updates the rolling hash a byte at a time. Only the rolling hash is updated so:
+    /// `longest_match_slow` and `fill_window` call this when `hash_calc_variant` is `Roll`.
     #[inline(always)]
     pub(crate) fn update_hash<const B: u32>(&self, h: u32, val: u32) -> u32 {
+        debug_assert!(matches!(self.hash_calc_variant, HashCalcVariant::Roll));
         let bits = crate::deflate::hash_calc::bits::<B>(self);
-        match self.hash_calc_variant {
-            HashCalcVariant::Standard => unreachable!("the standard hash is not rolled"),
-            HashCalcVariant::Roll => RollHashCalc::update_hash(bits, h, val),
-        }
+        RollHashCalc::update_hash(bits, h, val)
     }
 
     #[inline(always)]
@@ -1410,12 +1408,17 @@ pub(crate) fn fill_window<const B: u32>(stream: &mut DeflateStream) {
         // Initialize the hash value now that we have some input:
         if state.lookahead + state.insert >= STD_MIN_MATCH {
             let string = state.strstart - state.insert;
-            if state.max_chain_length > 1024 {
-                let v0 = state.window.filled()[string] as u32;
-                let v1 = state.window.filled()[string + 1] as u32;
-                state.ins_h = state.update_hash::<B>(v0, v1);
-            } else if string >= 1 {
-                state.quick_insert_string::<B>(string + 2 - STD_MIN_MATCH);
+            match state.hash_calc_variant {
+                HashCalcVariant::Roll => {
+                    let v0 = state.window.filled()[string] as u32;
+                    let v1 = state.window.filled()[string + 1] as u32;
+                    state.ins_h = state.update_hash::<B>(v0, v1);
+                }
+                HashCalcVariant::Standard => {
+                    if string >= 1 {
+                        state.quick_insert_string::<B>(string + 2 - STD_MIN_MATCH);
+                    }
+                }
             }
             let mut count = state.insert;
             if state.lookahead == 1 {

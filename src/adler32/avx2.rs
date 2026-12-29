@@ -127,13 +127,13 @@ unsafe fn adler32_avx2_help(adler: u32, src: &[u8]) -> u32 {
         (adler0, adler1) = unsafe { helper_32_bytes(adler0, adler1, chunk) };
     }
 
+    // Likewise fewer than 32 bytes are left after the last vector.
+    debug_assert!(after.len() < 32);
     if !after.is_empty() {
         if after.len() < 16 {
             return adler32_len_16(adler0, after, adler1);
-        } else if after.len() < 32 {
-            return adler32_len_64(adler0, after, adler1);
         } else {
-            unreachable!()
+            return adler32_len_64(adler0, after, adler1);
         }
     }
 

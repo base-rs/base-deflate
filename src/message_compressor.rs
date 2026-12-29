@@ -152,14 +152,10 @@ impl MessageCompressor {
             let mut rest: &[u8] = piece.as_ref().map_or(&[], |piece| piece.as_ref());
             let flush = if last { end } else { Flush::None };
             loop {
-                // A stream that finished was reset before the message, so the compressor takes
-                // any input and flush.
-                let Ok(progress) =
+                // A stream that finished was reset before the message, so it is open.
+                let progress =
                     self.compressor
-                        .compress_uninit(rest, &mut output[written_size..], flush)
-                else {
-                    unreachable!("a message's stream had finished");
-                };
+                        .compress_open(rest, &mut output[written_size..], flush);
                 rest = &rest[progress.read_size..];
                 written_size += progress.written_size;
                 if progress.finished {
