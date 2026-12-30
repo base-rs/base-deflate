@@ -1,16 +1,26 @@
+// Released under the zlib License.
+// Copyright, 2024, by Folkert.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2024-2026, by Folkert de Vries.
+// Copyright, 2025-2026, by Brian Pane.
+// Copyright, 2026, by Samuel Williams.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
 #![forbid(unsafe_code)]
 
 use super::flush_block;
 use crate::deflate::hash_calc::StandardHashCalc;
 use crate::{
-    deflate::{
-        fill_window, BlockState, DeflateStream, State, MIN_LOOKAHEAD, STD_MIN_MATCH, WANT_MIN_MATCH,
-    },
     DeflateFlush,
+    deflate::{
+        BlockState, DeflateStream, Ending, MIN_LOOKAHEAD, STD_MIN_MATCH, State, WANT_MIN_MATCH,
+        fill_window,
+    },
 };
 
-pub fn deflate_medium(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockState {
-    let mut state = &mut stream.state;
+pub fn deflate_medium<const B: u32>(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockState {
+    let mut state = &mut *stream.state;
 
     // For levels below 5, don't check the next position for a better match
     let early_exit = state.level < 5;
@@ -28,7 +38,7 @@ pub fn deflate_medium(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockS
         orgstart: 0,
     };
 
-    loop {
+    let ending = loop {
         let mut hash_head;
 
         /* Make sure that we always have enough lookahead, except
@@ -37,20 +47,20 @@ pub fn deflate_medium(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockS
          * string following the next match.
          */
         if stream.state.lookahead < MIN_LOOKAHEAD {
-            fill_window(stream);
-
-            if stream.state.lookahead < MIN_LOOKAHEAD && flush == DeflateFlush::NoFlush {
-                return BlockState::NeedMore;
-            }
-
-            if stream.state.lookahead == 0 {
-                break; /* flush the current block */
+            fill_window::<B>(stream);
+            if stream.state.lookahead < MIN_LOOKAHEAD {
+                let Some(ending) = flush.ending() else {
+                    return BlockState::NeedMore;
+                };
+                if stream.state.lookahead == 0 {
+                    break ending; /* flush the current block */
+                }
             }
 
             next_match.match_length = 0;
         }
 
-        state = &mut stream.state;
+        state = &mut *stream.state;
 
         // Insert the string window[strstart .. strstart+2] in the
         // dictionary, and set hash_head to the head of the hash chain:
@@ -62,7 +72,7 @@ pub fn deflate_medium(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockS
         } else {
             hash_head = 0;
             if state.lookahead >= WANT_MIN_MATCH {
-                hash_head = StandardHashCalc::quick_insert_string(state, state.strstart);
+                hash_head = StandardHashCalc::quick_insert_string::<B>(state, state.strstart);
             }
 
             current_match.strstart = state.strstart as u16;
@@ -97,7 +107,7 @@ pub fn deflate_medium(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockS
             }
         }
 
-        insert_match(state, current_match);
+        insert_match::<B>(state, current_match);
 
         /* now, look ahead one */
         if !early_exit
@@ -106,7 +116,7 @@ pub fn deflate_medium(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockS
                 < (state.window_size - MIN_LOOKAHEAD)
         {
             state.strstart = (current_match.strstart + current_match.match_length) as usize;
-            hash_head = StandardHashCalc::quick_insert_string(state, state.strstart);
+            hash_head = StandardHashCalc::quick_insert_string::<B>(state, state.strstart);
 
             next_match.strstart = state.strstart as u16;
             next_match.orgstart = next_match.strstart;
@@ -161,20 +171,22 @@ pub fn deflate_medium(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockS
         if bflush {
             flush_block!(stream, false);
         }
-    }
+    };
 
     stream.state.insert = Ord::min(stream.state.strstart, STD_MIN_MATCH - 1);
 
-    if flush == DeflateFlush::Finish {
-        flush_block!(stream, true);
-        return BlockState::FinishDone;
+    match ending {
+        Ending::Finish => {
+            flush_block!(stream, true);
+            BlockState::FinishDone
+        }
+        Ending::Block(kind) => {
+            if !stream.state.sym_buf.is_empty() {
+                flush_block!(stream, false);
+            }
+            BlockState::BlockDone(kind)
+        }
     }
-
-    if !stream.state.sym_buf.is_empty() {
-        flush_block!(stream, false);
-    }
-
-    BlockState::BlockDone
 }
 
 #[repr(C)]
@@ -186,6 +198,7 @@ struct Match {
     orgstart: u16,
 }
 
+#[inline(always)]
 fn emit_match(state: &mut State, m: Match) -> bool {
     let mut bflush = false;
 
@@ -208,22 +221,17 @@ fn emit_match(state: &mut State, m: Match) -> bool {
 }
 
 #[inline(always)]
-fn insert_match(state: &mut State, mut m: Match) {
+fn insert_match<const B: u32>(state: &mut State, mut m: Match) {
     if state.lookahead <= (m.match_length as usize + WANT_MIN_MATCH) {
         return;
     }
 
     /* matches that are not long enough we need to emit as literals */
     if (m.match_length as usize) < WANT_MIN_MATCH {
-        m.strstart += 1;
-        m.match_length -= 1;
-        if m.match_length > 0 && m.strstart >= m.orgstart {
-            if m.strstart + m.match_length > m.orgstart {
-                state.insert_string(m.strstart as usize, m.match_length as usize);
-            } else {
-                state.insert_string(m.strstart as usize, (m.orgstart - m.strstart + 1) as usize);
-            }
-        }
+        // `deflate_medium` makes every match shorter than `WANT_MIN_MATCH` a literal of one byte,
+        // whose string is in the table already, so zlib-ng's insertion of the rest has nothing to
+        // insert.
+        debug_assert_eq!(m.match_length, 1);
         return;
     }
 
@@ -235,14 +243,14 @@ fn insert_match(state: &mut State, mut m: Match) {
         m.match_length -= 1; /* string at strstart already in table */
         m.strstart += 1;
 
+        // A match starts at `orgstart`, where it was found, or before it, where `fizzle_matches`
+        // moved it, which also put `orgstart` one past where it was found; either way it ends
+        // after `orgstart`, so zlib-ng's cases for a match that doesn't can't happen.
+        debug_assert!(m.strstart + m.match_length > m.orgstart);
         if m.strstart >= m.orgstart {
-            if m.strstart + m.match_length > m.orgstart {
-                state.insert_string(m.strstart as usize, m.match_length as usize);
-            } else {
-                state.insert_string(m.strstart as usize, (m.orgstart - m.strstart + 1) as usize);
-            }
-        } else if m.orgstart < m.strstart + m.match_length {
-            state.insert_string(
+            state.insert_string::<B>(m.strstart as usize, m.match_length as usize);
+        } else {
+            state.insert_string::<B>(
                 m.orgstart as usize,
                 (m.strstart + m.match_length - m.orgstart) as usize,
             );
@@ -251,9 +259,9 @@ fn insert_match(state: &mut State, mut m: Match) {
         m.strstart += m.match_length;
         m.match_length = 0;
 
-        if (m.strstart as usize) >= (STD_MIN_MATCH - 2) {
-            StandardHashCalc::quick_insert_string(state, m.strstart as usize + 2 - STD_MIN_MATCH);
-        }
+        // The match is at least `WANT_MIN_MATCH` long, so `strstart` is past
+        // `STD_MIN_MATCH - 2`, which zlib-ng checks again.
+        StandardHashCalc::quick_insert_string::<B>(state, m.strstart as usize + 2 - STD_MIN_MATCH);
 
         /* If lookahead < WANT_MIN_MATCH, ins_h is garbage, but it does not
          * matter since it will be recomputed at next deflate call.
@@ -261,6 +269,7 @@ fn insert_match(state: &mut State, mut m: Match) {
     }
 }
 
+#[inline(always)]
 fn fizzle_matches(window: &[u8], max_dist: usize, current: &mut Match, next: &mut Match) {
     /* step zero: sanity checks */
 
@@ -272,9 +281,8 @@ fn fizzle_matches(window: &[u8], max_dist: usize, current: &mut Match, next: &mu
         return;
     }
 
-    if current.match_length > 1 + next.strstart {
-        return;
-    }
+    // `next` starts where `current` ends, so this zlib-ng check of `next.strstart` always passes.
+    debug_assert!(current.match_length <= 1 + next.strstart);
 
     let m = &window[(-(current.match_length as isize) + 1 + next.match_start as isize) as usize..];
     let orig = &window[(-(current.match_length as isize) + 1 + next.strstart as isize) as usize..];
@@ -302,9 +310,13 @@ fn fizzle_matches(window: &[u8], max_dist: usize, current: &mut Match, next: &mu
         if c.match_length < 1 {
             break;
         }
-        if n.strstart <= limit {
-            break;
-        }
+        // zlib-ng also stops at `limit`, which takes `max_dist` moves, and so a current match
+        // longer than `max_dist` whose last `max_dist` bytes precede `next`'s source too. Both
+        // distances are then periods of those bytes, and so, by Fine and Wilf's theorem, is
+        // their greatest common divisor, which carries the current match on into `next`. So the
+        // current match must have stopped at 258 bytes, but then `insert_match` didn't hash it,
+        // and no source within `max_dist` of `next` was in the table to find.
+        debug_assert!(n.strstart > limit);
         if n.match_length >= 256 {
             break;
         }

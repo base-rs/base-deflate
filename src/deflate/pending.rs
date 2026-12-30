@@ -1,3 +1,15 @@
+// Released under the zlib License.
+// Copyright, 2024, by Ameer Ghani.
+// Copyright, 2024, by Bram Tweedegolf.
+// Copyright, 2024, by Folkert.
+// Copyright, 2024, by Jonas Kruckenberg.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2024-2025, by Folkert de Vries.
+// Copyright, 2026, by Anton Yarkov.
+// Copyright, 2026, by Samuel Williams.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
 use core::{marker::PhantomData, mem::MaybeUninit};
 
 use crate::weak_slice::WeakSliceMut;
@@ -78,7 +90,12 @@ impl<'a> Pending<'a> {
         self.pending += buf.len();
     }
 
+    /// # Safety
+    ///
+    /// `ptr` and `len` must satisfy the requirements of [`core::slice::from_raw_parts_mut`] for
+    /// `'a`.
     pub(crate) unsafe fn from_raw_parts(ptr: *mut MaybeUninit<u8>, len: usize) -> Self {
+        // SAFETY: the caller guarantees the requirements.
         let buf = unsafe { WeakSliceMut::from_raw_parts_mut(ptr, len) };
 
         Self {
@@ -88,15 +105,31 @@ impl<'a> Pending<'a> {
             _marker: PhantomData,
         }
     }
+}
 
-    pub(crate) unsafe fn clone_to(&self, ptr: *mut u8) -> Self {
-        let ptr = ptr.cast::<MaybeUninit<u8>>();
-        unsafe { ptr.copy_from_nonoverlapping(self.buf.as_ptr(), self.buf.len()) };
-        Self {
-            buf: unsafe { WeakSliceMut::from_raw_parts_mut(ptr, self.buf.len()) },
-            out: self.out,
-            pending: self.pending,
-            _marker: PhantomData,
-        }
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    /// Rewinding all of the pending bytes, like writing them all, gives back the whole buffer.
+    #[test]
+    fn rewinding_everything_frees_the_buffer() {
+        let mut storage = [MaybeUninit::<u8>::uninit(); 8];
+        // SAFETY: `storage` holds 8 bytes, and nothing else uses it while `pending` lives.
+        let mut pending = unsafe { Pending::from_raw_parts(storage.as_mut_ptr(), storage.len()) };
+        pending.extend(b"abcdef");
+        pending.advance(2);
+        assert_eq!(pending.pending(), b"cdef");
+        assert_eq!(pending.remaining(), 2);
+
+        pending.rewind(2);
+        assert_eq!(pending.pending(), b"cd");
+        assert_eq!(pending.remaining(), 4);
+
+        pending.rewind(2);
+        assert_eq!(pending.pending(), b"");
+        assert_eq!(pending.remaining(), 8);
+        pending.extend(b"12345678");
+        assert_eq!(pending.pending(), b"12345678");
     }
 }

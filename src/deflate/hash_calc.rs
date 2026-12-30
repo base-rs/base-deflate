@@ -1,6 +1,39 @@
+// Released under the zlib License.
+// Copyright, 2024, by Ameer Ghani.
+// Copyright, 2024, by Bram Tweedegolf.
+// Copyright, 2024, by Folkert.
+// Copyright, 2024, by Jonas Kruckenberg.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2024-2025, by Brian Pane.
+// Copyright, 2024-2025, by Folkert de Vries.
+// Copyright, 2026, by Manish Goregaokar.
+// Copyright, 2026, by Samuel Williams.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
 #![forbid(unsafe_code)]
 
-use crate::deflate::{State, HASH_SIZE, STD_MIN_MATCH};
+use crate::deflate::{STD_MIN_MATCH, State};
+
+/// The hash's bits: the constant `B`, or the table's own when `B` is 0. A `B` other than 0 must be
+/// the table's bits, which [`WeakHead::as_mut_slice_for`] checks before any access.
+///
+/// [`WeakHead::as_mut_slice_for`]: crate::weak_slice::WeakHead::as_mut_slice_for
+#[inline(always)]
+pub fn bits<const B: u32>(state: &State) -> u32 {
+    if B == 0 {
+        u32::from(state.head.bits())
+    } else {
+        B
+    }
+}
+
+#[cfg(test)]
+impl StandardHashCalc {
+    fn hash_calc(_: u32, val: u32) -> u32 {
+        Self::update_hash(16, 0, val)
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub enum HashCalcVariant {
@@ -25,40 +58,36 @@ pub struct StandardHashCalc;
 impl StandardHashCalc {
     const HASH_CALC_OFFSET: usize = 0;
 
-    const HASH_CALC_MASK: u32 = (HASH_SIZE - 1) as u32;
-
-    fn hash_calc(_: u32, val: u32) -> u32 {
-        const HASH_SLIDE: u32 = 16;
-        val.wrapping_mul(2654435761) >> HASH_SLIDE
-    }
-
-    pub fn update_hash(h: u32, val: u32) -> u32 {
-        Self::hash_calc(h, val) & Self::HASH_CALC_MASK
+    #[inline(always)]
+    pub fn update_hash(bits: u32, _: u32, val: u32) -> u32 {
+        val.wrapping_mul(2654435761) >> (32 - bits)
     }
 
     #[inline]
-    pub fn quick_insert_string(state: &mut State, string: usize) -> u16 {
+    pub fn quick_insert_string<const B: u32>(state: &mut State, string: usize) -> u16 {
         let slice = &state.window.filled()[string + Self::HASH_CALC_OFFSET..];
         let val = u32::from_le_bytes(slice[..4].try_into().unwrap());
 
-        Self::quick_insert_value(state, string, val)
+        Self::quick_insert_value::<B>(state, string, val)
     }
 
     #[inline]
-    pub fn quick_insert_value(state: &mut State, string: usize, val: u32) -> u16 {
-        let hm = Self::update_hash(0, val) as usize;
+    pub fn quick_insert_value<const B: u32>(state: &mut State, string: usize, val: u32) -> u16 {
+        let hm = Self::update_hash(bits::<B>(state), 0, val) as usize;
+        let w_mask = state.w_mask();
+        let table = state.head.as_mut_slice_for::<B>();
 
-        let head = state.head.as_slice()[hm];
+        let head = table[hm];
         if head != string as u16 {
-            let w_mask = state.w_mask();
+            table[hm] = string as u16;
             state.prev.as_mut_slice()[string & w_mask] = head;
-            state.head.as_mut_slice()[hm] = string as u16;
         }
 
         head
     }
 
-    pub fn insert_string(state: &mut State, string: usize, count: usize) {
+    pub fn insert_string<const B: u32>(state: &mut State, string: usize, count: usize) {
+        let bits = bits::<B>(state);
         let slice = &state.window.filled()[string + Self::HASH_CALC_OFFSET..];
 
         // it can happen that insufficient bytes are initialized
@@ -66,17 +95,19 @@ impl StandardHashCalc {
         let slice = &slice[..Ord::min(slice.len(), count + 3)];
 
         let w_mask = state.w_mask();
+        let table = state.head.as_mut_slice_for::<B>();
+        let prev = state.prev.as_mut_slice();
         for (i, w) in slice.windows(4).enumerate() {
             let idx = string as u16 + i as u16;
 
             let val = u32::from_le_bytes(w.try_into().unwrap());
 
-            let hm = Self::update_hash(0, val) as usize;
+            let hm = Self::update_hash(bits, 0, val) as usize;
 
-            let head = state.head.as_slice()[hm];
+            let head = table[hm];
             if head != idx {
-                state.prev.as_mut_slice()[idx as usize & w_mask] = head;
-                state.head.as_mut_slice()[hm] = idx;
+                prev[idx as usize & w_mask] = head;
+                table[hm] = idx;
             }
         }
     }
@@ -87,22 +118,24 @@ pub struct RollHashCalc;
 impl RollHashCalc {
     const HASH_CALC_OFFSET: usize = STD_MIN_MATCH - 1;
 
-    const HASH_CALC_MASK: u32 = (1 << 15) - 1;
+    fn mask(bits: u32) -> u32 {
+        (1 << bits.min(15)) - 1
+    }
 
     fn hash_calc(h: u32, val: u32) -> u32 {
         const HASH_SLIDE: u32 = 5;
         (h << HASH_SLIDE) ^ val
     }
 
-    pub fn update_hash(h: u32, val: u32) -> u32 {
-        Self::hash_calc(h, val) & Self::HASH_CALC_MASK
+    pub fn update_hash(bits: u32, h: u32, val: u32) -> u32 {
+        Self::hash_calc(h, val) & Self::mask(bits)
     }
 
     pub fn quick_insert_string(state: &mut State, string: usize) -> u16 {
         let val = state.window.filled()[string + Self::HASH_CALC_OFFSET] as u32;
 
         state.ins_h = Self::hash_calc(state.ins_h, val);
-        state.ins_h &= Self::HASH_CALC_MASK;
+        state.ins_h &= Self::mask(u32::from(state.head.bits()));
 
         let hm = state.ins_h as usize;
 
@@ -124,7 +157,7 @@ impl RollHashCalc {
             let idx = string as u16 + i as u16;
 
             state.ins_h = Self::hash_calc(state.ins_h, val as u32);
-            state.ins_h &= Self::HASH_CALC_MASK;
+            state.ins_h &= Self::mask(u32::from(state.head.bits()));
             let hm = state.ins_h as usize;
 
             let head = state.head.as_slice()[hm];

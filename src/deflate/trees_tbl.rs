@@ -1,7 +1,16 @@
+// Released under the zlib License.
+// Copyright, 2024, by Brian Pane.
+// Copyright, 2024, by Folkert.
+// Copyright, 2024, by Folkert de Vries.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2026, by Samuel Williams.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
 #![forbid(unsafe_code)]
 
 use crate::deflate::{
-    Value, DIST_CODE_LEN, D_CODES, LENGTH_CODES, L_CODES, STD_MAX_MATCH, STD_MIN_MATCH,
+    D_CODES, DIST_CODE_LEN, L_CODES, LENGTH_CODES, STD_MAX_MATCH, STD_MIN_MATCH, Value,
 };
 
 const fn h(freq: u16, code: u16) -> Value {
@@ -159,3 +168,48 @@ pub const BASE_DIST: [u16; D_CODES] = [
    32,    48,    64,    96,   128,   192,   256,   384,   512,   768,
  1024,  1536,  2048,  3072,  4096,  6144,  8192, 12288, 16384, 24576
 ];
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    /// The canonical codes of RFC 1951 §3.2.2 for `lengths`, bit-reversed, as the static trees
+    /// hold them, since DEFLATE sends Huffman codes from their most significant bit.
+    fn canonical_codes(lengths: &[u16]) -> Vec<Value> {
+        let mut length_count = [0u16; 16];
+        for &length in lengths {
+            length_count[usize::from(length)] += 1;
+        }
+        let mut next_code = [0u16; 16];
+        let mut code = 0;
+        for bits in 1..16 {
+            code = (code + length_count[bits - 1]) << 1;
+            next_code[bits] = code;
+        }
+        lengths
+            .iter()
+            .map(|&length| {
+                let code = next_code[usize::from(length)];
+                next_code[usize::from(length)] += 1;
+                h(code.reverse_bits() >> (16 - length), length)
+            })
+            .collect()
+    }
+
+    /// The static trees are the fixed codes of RFC 1951 §3.2.6.
+    #[test]
+    fn static_trees_are_the_fixed_codes() {
+        let lengths: Vec<u16> = (0..L_CODES + 2)
+            .map(|symbol| match symbol {
+                0..=143 => 8,
+                144..=255 => 9,
+                256..=279 => 7,
+                _ => 8,
+            })
+            .collect();
+        assert_eq!(STATIC_LTREE.to_vec(), canonical_codes(&lengths));
+        assert_eq!(STATIC_DTREE.to_vec(), canonical_codes(&[5; D_CODES]));
+        // The end of block is the first 7-bit code, all zeros.
+        assert_eq!(STATIC_LTREE[256], h(0, 7));
+    }
+}

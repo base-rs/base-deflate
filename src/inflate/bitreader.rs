@@ -1,3 +1,16 @@
+// Released under the zlib License.
+// Copyright, 2024, by Ameer Ghani.
+// Copyright, 2024, by Folkert.
+// Copyright, 2024, by Folkert de Vries.
+// Copyright, 2024, by Jonas Kruckenberg.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2025, by Brian Pane.
+// Copyright, 2025, by mat.
+// Copyright, 2026, by Anton Yarkov.
+// Copyright, 2026, by Samuel Williams.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
 use core::marker::PhantomData;
 
 use crate::ReturnCode;
@@ -51,11 +64,6 @@ impl<'a> BitReader<'a> {
     }
 
     #[inline(always)]
-    pub fn as_mut_ptr(&mut self) -> *mut u8 {
-        self.ptr as *mut u8
-    }
-
-    #[inline(always)]
     pub fn as_slice(&self) -> &[u8] {
         let len = self.bytes_remaining();
         // SAFETY: condition of constructing this struct.
@@ -104,7 +112,9 @@ impl<'a> BitReader<'a> {
         if self.ptr == self.end {
             return Err(ReturnCode::Ok);
         }
+        // SAFETY: `ptr` is before `end`, checked above, so it points to a byte of the slice.
         let byte = unsafe { *self.ptr };
+        // SAFETY: as above, so one past it is at most `end`.
         self.ptr = unsafe { self.ptr.add(1) };
 
         self.bit_buffer |= (byte as u64) << self.bits_used;
@@ -117,7 +127,7 @@ impl<'a> BitReader<'a> {
     /// Copy enough bytes from the BitReader's underlying slice to fill the internal
     /// bit buffer with 7 bytes of data.
     ///
-    /// Safety:
+    /// # Safety
     ///
     /// `self.ptr` must point to at least 8 readable bytes, as indicated by `bytes_remaining()`
     pub unsafe fn refill(&mut self) {
@@ -148,34 +158,9 @@ impl<'a> BitReader<'a> {
     }
 
     #[inline(always)]
-    pub fn start_sync_search(&mut self) -> ([u8; 4], usize) {
-        let mut buf = [0u8; 4];
-
-        self.bit_buffer >>= self.bits_used & 7;
-        self.bits_used -= self.bits_used & 7;
-
-        let mut len = 0;
-        while self.bits_used >= 8 {
-            buf[len] = self.bit_buffer as u8;
-            len += 1;
-            self.bit_buffer >>= 8;
-            self.bits_used -= 8;
-        }
-
-        (buf, len)
-    }
-
-    #[inline(always)]
     pub fn init_bits(&mut self) {
         self.bit_buffer = 0;
         self.bits_used = 0;
-    }
-
-    #[inline(always)]
-    pub fn prime(&mut self, bits: u8, value: u64) {
-        let value = value & ((1 << bits) - 1);
-        self.bit_buffer += value << self.bits_used;
-        self.bits_used += bits;
     }
 
     #[inline(always)]
@@ -188,21 +173,5 @@ impl<'a> BitReader<'a> {
         self.bit_buffer &= (1u64 << self.bits_used) - 1u64;
 
         assert!(self.bits_used <= 32);
-    }
-}
-
-#[cfg(feature = "std")]
-impl std::io::Read for BitReader<'_> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        assert_eq!(self.bits_used, 0, "bit buffer not cleared before read");
-
-        let number_of_bytes = Ord::min(buf.len(), self.bytes_remaining());
-
-        // SAFETY: `buf` is a mutable (exclusive) reference, so it cannot overlap the memory that
-        // the reader contains
-        unsafe { core::ptr::copy_nonoverlapping(self.ptr, buf.as_mut_ptr(), number_of_bytes) }
-
-        self.ptr = unsafe { self.ptr.add(number_of_bytes) };
-        Ok(number_of_bytes)
     }
 }

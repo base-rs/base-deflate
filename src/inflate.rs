@@ -1,403 +1,98 @@
+// Released under the zlib License.
+// Copyright, 2024, by Ameer Ghani.
+// Copyright, 2024, by Bram Tweedegolf.
+// Copyright, 2024, by Chandler Griscom.
+// Copyright, 2024, by Folkert.
+// Copyright, 2024, by Jonas Kruckenberg.
+// Copyright, 2024, by Marc Schoolderman.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2024-2026, by Folkert de Vries.
+// Copyright, 2025, by Brian Pane.
+// Copyright, 2025, by bjorn3.
+// Copyright, 2026, by Aelin Reidel.
+// Copyright, 2026, by Anton Yarkov.
+// Copyright, 2026, by Anuraag Agrawal.
+// Copyright, 2026, by Koi.
+// Copyright, 2026, by Kyle Lippincott.
+// Copyright, 2026, by Mrmaxmeier.
+// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026, by peakoshi.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
 #![allow(non_snake_case)] // TODO ultimately remove this
 #![allow(clippy::missing_safety_doc)] // obviously needs to be fixed long-term
 
-use core::ffi::{c_char, c_int, c_long, c_ulong};
-use core::marker::PhantomData;
-use core::mem::MaybeUninit;
 use core::ops::ControlFlow;
+use core::ptr::NonNull;
 
 mod bitreader;
-mod infback;
 mod inffixed_tbl;
 mod inftrees;
 mod window;
 mod writer;
 
 use crate::allocate::Allocator;
-use crate::c_api::internal_state;
 use crate::cpu_features::CpuFeatures;
+use crate::weak_slice::WeakRefMut;
 use crate::{
-    adler32::adler32,
-    c_api::{gz_header, z_checksum, z_size, z_stream, Z_DEFLATED},
-    inflate::writer::Writer,
-    traceln, Code, InflateFlush, ReturnCode, DEF_WBITS, MAX_WBITS, MIN_WBITS,
+    Code, InflateFlush, MAX_WBITS, MIN_WBITS, ReturnCode, adler32::adler32,
+    inflate::writer::Writer, traceln,
 };
 
-use crate::crc32::{crc32, Crc32Fold};
+use crate::crc32::{Crc32Fold, crc32};
 
-pub use self::infback::{back, back_end, back_init};
-pub use self::window::Window;
+pub(crate) use self::window::Window;
+
+/// The compression method of zlib and gzip streams: DEFLATE.
+const Z_DEFLATED: i32 = 8;
 use self::{
     bitreader::BitReader,
-    inftrees::{inflate_table, CodeType, InflateTable},
+    inftrees::{CodeType, InflateTable, inflate_table},
 };
 
-const INFLATE_STRICT: bool = false;
-
-// SAFETY: This struct must have the same layout as [`z_stream`], so that casts and transmutations
-// between the two can work without UB.
-#[repr(C)]
-pub struct InflateStream<'a> {
-    pub(crate) next_in: *mut crate::c_api::Bytef,
-    pub(crate) avail_in: crate::c_api::uInt,
-    pub(crate) total_in: crate::c_api::z_size,
-    pub(crate) next_out: *mut crate::c_api::Bytef,
-    pub(crate) avail_out: crate::c_api::uInt,
-    pub(crate) total_out: crate::c_api::z_size,
-    pub(crate) msg: *mut c_char,
-    pub(crate) state: &'a mut State<'a>,
-    pub(crate) alloc: Allocator<'a>,
-    pub(crate) data_type: c_int,
-    pub(crate) adler: crate::c_api::z_checksum,
-    pub(crate) reserved: crate::c_api::uLong,
-}
-
-unsafe impl Sync for InflateStream<'_> {}
-unsafe impl Send for InflateStream<'_> {}
-
-// SAFETY: This struct must have the same layout as [`z_stream`], so that casts and transmutations
-// between the two can work without UB.
-#[repr(C)]
-pub struct InflateStreamPartiallyInit<'a> {
-    pub(crate) next_in: MaybeUninit<*mut crate::c_api::Bytef>,
-    pub(crate) avail_in: MaybeUninit<crate::c_api::uInt>,
-    pub(crate) total_in: crate::c_api::z_size,
-    pub(crate) next_out: MaybeUninit<*mut crate::c_api::Bytef>,
-    pub(crate) avail_out: MaybeUninit<crate::c_api::uInt>,
-    pub(crate) total_out: crate::c_api::z_size,
-    pub(crate) msg: *mut c_char,
-    pub(crate) state: &'a mut State<'a>,
-    pub(crate) alloc: Allocator<'a>,
-    pub(crate) data_type: c_int,
-    pub(crate) adler: crate::c_api::z_checksum,
-    pub(crate) reserved: MaybeUninit<crate::c_api::uLong>,
-}
-
-unsafe impl Sync for InflateStreamPartiallyInit<'_> {}
-unsafe impl Send for InflateStreamPartiallyInit<'_> {}
-
-#[cfg(feature = "__internal-test")]
-#[doc(hidden)]
-pub const INFLATE_STATE_SIZE: usize = core::mem::size_of::<crate::inflate::State>();
-
-#[cfg(feature = "__internal-test")]
-#[doc(hidden)]
-pub unsafe fn set_mode_dict(strm: &mut z_stream) {
-    unsafe {
-        (*(strm.state as *mut State)).mode = Mode::Dict;
-    }
-}
-
-#[cfg(feature = "__internal-test")]
-#[doc(hidden)]
-pub unsafe fn set_mode_sync(strm: *mut z_stream) {
-    unsafe {
-        (*((*strm).state as *mut State)).mode = Mode::Sync;
-    }
-}
-
-impl<'a> InflateStream<'a> {
-    // z_stream and DeflateStream must have the same layout. Do our best to check if this is true.
-    // (imperfect check, but should catch most mistakes.)
-    const _S: () = assert!(core::mem::size_of::<z_stream>() == core::mem::size_of::<Self>());
-    const _A: () = assert!(core::mem::align_of::<z_stream>() == core::mem::align_of::<Self>());
-
-    /// # Safety
-    ///
-    /// Behavior is undefined if any of the following conditions are violated:
-    ///
-    /// - `strm` satisfies the conditions of [`pointer::as_ref`]
-    /// - if not `NULL`, `strm` as initialized using [`init`] or similar
-    ///
-    /// [`pointer::as_ref`]: https://doc.rust-lang.org/core/primitive.pointer.html#method.as_ref
-    #[inline(always)]
-    pub unsafe fn from_stream_ref(strm: *const z_stream) -> Option<&'a Self> {
-        {
-            // Safety: ptr points to a valid value of type z_stream (if non-null)
-            let stream = unsafe { strm.as_ref() }?;
-
-            if stream.zalloc.is_none() || stream.zfree.is_none() {
-                return None;
-            }
-
-            if stream.state.is_null() {
-                return None;
-            }
-        }
-
-        // Safety: InflateStream has an equivalent layout as z_stream
-        unsafe { strm.cast::<Self>().as_ref() }
-    }
-
-    /// # Safety
-    ///
-    /// Behavior is undefined if any of the following conditions are violated:
-    ///
-    /// - `strm` satisfies the conditions of [`pointer::as_mut`]
-    /// - if not `NULL`, `strm` as initialized using [`init`] or similar
-    ///
-    /// [`pointer::as_mut`]: https://doc.rust-lang.org/core/primitive.pointer.html#method.as_mut
-    #[inline(always)]
-    pub unsafe fn from_stream_mut(strm: *mut z_stream) -> Option<&'a mut Self> {
-        {
-            // Safety: ptr points to a valid value of type z_stream (if non-null)
-            let stream = unsafe { strm.as_ref() }?;
-
-            if stream.zalloc.is_none() || stream.zfree.is_none() {
-                return None;
-            }
-
-            if stream.state.is_null() {
-                return None;
-            }
-        }
-
-        // Safety: InflateStream has an equivalent layout as z_stream
-        unsafe { strm.cast::<Self>().as_mut() }
-    }
-
-    /// # Safety
-    ///
-    /// Writing uninit into any of the fields of the stream is forbidden.
-    pub(crate) unsafe fn as_partially_init(&mut self) -> &mut InflateStreamPartiallyInit<'_> {
-        // SAFETY: a valid &mut InflateStream is also a valid &mut InflateStreamPartiallyInit
-        unsafe { &mut *(self as *mut Self as *mut InflateStreamPartiallyInit) }
-    }
-
-    pub fn new(config: InflateConfig) -> Self {
-        let mut inner = crate::c_api::z_stream::default();
-
-        let ret = crate::inflate::init(&mut inner, config);
-        assert_eq!(ret, ReturnCode::Ok);
-
-        unsafe { core::mem::transmute(inner) }
-    }
-}
-
-impl<'a> InflateStreamPartiallyInit<'a> {
-    // z_stream and InflateStreamPartiallyInit must have the same layout. Do our best to check if this is true.
-    // (imperfect check, but should catch most mistakes.)
-    const _S: () = assert!(core::mem::size_of::<z_stream>() == core::mem::size_of::<Self>());
-    const _A: () = assert!(core::mem::align_of::<z_stream>() == core::mem::align_of::<Self>());
-
-    /// # Safety
-    ///
-    /// Behavior is undefined if any of the following conditions are violated:
-    ///
-    /// - if not `NULL`, `strm` must have been initialized using [`init`] or similar
-    #[inline(always)]
-    pub unsafe fn from_stream_mut(strm: *mut z_stream) -> Option<&'a mut Self> {
-        if strm.is_null() {
-            return None;
-        }
-
-        unsafe {
-            // SAFETY: zalloc, zfree and state are required to be initialized
-            (*core::ptr::addr_of!((*strm).zalloc))?;
-            (*core::ptr::addr_of!((*strm).zfree))?;
-            if (*core::ptr::addr_of!((*strm).state)).is_null() {
-                return None;
-            }
-
-            // SAFETY: the layout of InflateStreamPartiallyInit is equivalent to z_stream
-            strm.cast::<Self>().as_mut()
-        }
-    }
-
-    /// # Safety
-    ///
-    /// Behavior is undefined if any of the following conditions are violated:
-    ///
-    /// - if not `NULL`, `strm` has been initialized using [`init`] or similar
-    #[inline(always)]
-    pub unsafe fn from_stream_ref(strm: *const z_stream) -> Option<&'a Self> {
-        if strm.is_null() {
-            return None;
-        }
-
-        unsafe {
-            // SAFETY: zalloc, zfree and state are required to be initialized
-            (*core::ptr::addr_of!((*strm).zalloc))?;
-            (*core::ptr::addr_of!((*strm).zfree))?;
-            if (*core::ptr::addr_of!((*strm).state)).is_null() {
-                return None;
-            }
-
-            // SAFETY: the layout of InflateStreamPartiallyInit is equivalent to z_stream
-            strm.cast::<Self>().as_ref()
-        }
-    }
-
-    /// # Safety
-    ///
-    /// Writing uninit into the [`z_stream`] is forbidden.
-    #[inline(always)]
-    pub unsafe fn as_maybe_uninit(&mut self) -> &mut MaybeUninit<z_stream> {
-        // SAFETY: InflateStreamPartiallyInit has the same layout as z_stream
-        unsafe { &mut *(self as *mut Self as *mut z_stream as *mut MaybeUninit<z_stream>) }
-    }
-}
-
-/// # Safety
+/// A decompression stream: the caller's input and output for the current call, and the state.
 ///
-/// `allocation_start` must point to a valid allocation on `alloc` of
-/// `total_allocation_size` bytes, which are pointed to by the `state` of the
-/// `stream`.
-unsafe fn clear_stream_state(
-    allocation_start: *mut u8,
-    total_allocation_size: usize,
-    alloc: Allocator,
-    stream: &mut MaybeUninit<z_stream>,
-) {
-    // Overwrite the state with a null pointer
-    unsafe {
-        core::ptr::write(
-            core::ptr::addr_of_mut!((*(stream.as_mut_ptr())).state),
-            core::ptr::null_mut(),
-        )
-    };
+/// The input and output are pointers because the engine advances through them as it goes;
+/// `Decompressor` sets them from slices before each call and clears them after it.
+pub(crate) struct InflateStream<'a> {
+    pub(crate) next_in: *mut u8,
+    pub(crate) avail_in: u32,
+    pub(crate) total_in: u64,
+    pub(crate) next_out: *mut u8,
+    pub(crate) avail_out: u32,
+    pub(crate) total_out: u64,
+    pub(crate) state: WeakRefMut<'a, State<'a>>,
+    pub(crate) alloc: Allocator,
+    pub(crate) adler: u32,
+}
 
-    // Deallocate the old state
-    unsafe { alloc.deallocate(allocation_start, total_allocation_size) };
+// SAFETY: the stream exclusively owns its state, and the input and output pointers are only used
+// during a call that borrows the slices they come from.
+unsafe impl Send for InflateStream<'_> {}
+// SAFETY: shared access reads only plain fields; every access to the state or the buffers needs
+// `&mut`.
+unsafe impl Sync for InflateStream<'_> {}
+
+impl Drop for InflateStream<'_> {
+    fn drop(&mut self) {
+        let allocation_start = self.state.allocation_start;
+        let total_allocation_size = self.state.total_allocation_size;
+        // SAFETY: the state and its window live in this allocation, which `init` made with this
+        // allocator for this size, and nothing uses them after the stream is dropped.
+        unsafe {
+            self.alloc
+                .deallocate(allocation_start, total_allocation_size)
+        };
+    }
 }
 
 const MAX_BITS: u8 = 15; // maximum number of bits in a code
 const MAX_DIST_EXTRA_BITS: u8 = 13; // maximum number of extra distance bits
 
-/// Decompresses `input` into the provided `output` buffer.
-///
-/// Returns a subslice of `output` containing the decompressed bytes and a
-/// [`ReturnCode`] indicating the result of the operation. Returns [`ReturnCode::BufError`] if
-/// there is insufficient output space.
-///
-/// # Example
-///
-/// ```
-/// # use zlib_rs::*;
-/// # fn foo(compressed: &[u8]) {
-/// let mut buffer = [0u8; 1024];
-/// let (decompressed, rc) = decompress_slice(&mut buffer, compressed, InflateConfig::default());
-/// assert_eq!(rc, ReturnCode::Ok);
-/// # }
-/// ```
-pub fn decompress_slice<'a>(
-    output: &'a mut [u8],
-    input: &[u8],
-    config: InflateConfig,
-) -> (&'a mut [u8], ReturnCode) {
-    // SAFETY: [u8] is also a valid [MaybeUninit<u8>]
-    let output_uninit = unsafe {
-        core::slice::from_raw_parts_mut(output.as_mut_ptr() as *mut MaybeUninit<u8>, output.len())
-    };
-
-    uncompress(output_uninit, input, config)
-}
-
-/// Inflates `source` into `dest`, and writes the final inflated size into `dest_len`.
-pub fn uncompress<'a>(
-    output: &'a mut [MaybeUninit<u8>],
-    input: &[u8],
-    config: InflateConfig,
-) -> (&'a mut [u8], ReturnCode) {
-    let (_consumed, output, ret) = uncompress2(output, input, config);
-    (output, ret)
-}
-
-pub fn uncompress2<'a>(
-    output: &'a mut [MaybeUninit<u8>],
-    input: &[u8],
-    config: InflateConfig,
-) -> (u64, &'a mut [u8], ReturnCode) {
-    let mut dest_len_ptr = output.len() as z_checksum;
-
-    // for detection of incomplete stream when *destLen == 0
-    let mut buf = [0u8];
-
-    let mut left;
-    let mut len = input.len() as u64;
-
-    let dest = if output.is_empty() {
-        left = 1;
-
-        buf.as_mut_ptr()
-    } else {
-        left = output.len() as u64;
-        dest_len_ptr = 0;
-
-        output.as_mut_ptr() as *mut u8
-    };
-
-    let mut stream = z_stream {
-        next_in: input.as_ptr() as *mut u8,
-        avail_in: 0,
-
-        zalloc: None,
-        zfree: None,
-        opaque: core::ptr::null_mut(),
-
-        ..z_stream::default()
-    };
-
-    let err = init(&mut stream, config);
-    if err != ReturnCode::Ok {
-        return (0, &mut [], err);
-    }
-
-    stream.next_out = dest;
-    stream.avail_out = 0;
-
-    let Some(stream) = (unsafe { InflateStream::from_stream_mut(&mut stream) }) else {
-        return (0, &mut [], ReturnCode::StreamError);
-    };
-
-    let err = loop {
-        if stream.avail_out == 0 {
-            stream.avail_out = Ord::min(left, u32::MAX as u64) as u32;
-            left -= stream.avail_out as u64;
-        }
-
-        if stream.avail_in == 0 {
-            stream.avail_in = Ord::min(len, u32::MAX as u64) as u32;
-            len -= stream.avail_in as u64;
-        }
-
-        let err = unsafe { inflate(stream, InflateFlush::NoFlush) };
-
-        if err != ReturnCode::Ok {
-            break err;
-        }
-    };
-
-    let consumed = len + u64::from(stream.avail_in);
-    if !output.is_empty() {
-        dest_len_ptr = stream.total_out;
-    } else if stream.total_out != 0 && err == ReturnCode::BufError {
-        left = 1;
-    }
-
-    let avail_out = stream.avail_out;
-
-    // SAFETY: We're not writing uninit into the stream or any of its fields
-    end(unsafe { stream.as_partially_init().as_maybe_uninit() });
-
-    let ret = match err {
-        ReturnCode::StreamEnd => ReturnCode::Ok,
-        ReturnCode::NeedDict => ReturnCode::DataError,
-        ReturnCode::BufError if (left + avail_out as u64) != 0 => ReturnCode::DataError,
-        _ => err,
-    };
-
-    // SAFETY: we have now initialized these bytes
-    let output_slice = unsafe {
-        core::slice::from_raw_parts_mut(output.as_mut_ptr() as *mut u8, dest_len_ptr as usize)
-    };
-
-    (consumed, output_slice, ret)
-}
-
 #[derive(Debug, Clone, Copy)]
 #[repr(u8)]
-pub enum Mode {
+pub(crate) enum Mode {
     Head,
     Flags,
     Time,
@@ -407,8 +102,6 @@ pub enum Mode {
     Name,
     Comment,
     HCrc,
-    Sync,
-    Mem,
     Length,
     Type,
     TypeDo,
@@ -431,14 +124,36 @@ pub enum Mode {
     Bad,
 }
 
+/// The modes of decoding a block's codes, which `len_and_friends` moves among.
+#[derive(Clone, Copy)]
+enum CodeMode {
+    Len,
+    Lit,
+    LenExt,
+    Dist,
+    DistExt,
+    Match,
+}
+
+impl From<CodeMode> for Mode {
+    fn from(mode: CodeMode) -> Self {
+        match mode {
+            CodeMode::Len => Mode::Len,
+            CodeMode::Lit => Mode::Lit,
+            CodeMode::LenExt => Mode::LenExt,
+            CodeMode::Dist => Mode::Dist,
+            CodeMode::DistExt => Mode::DistExt,
+            CodeMode::Match => Mode::Match,
+        }
+    }
+}
+
+/// Which codes a block's length or distance table is: the fixed ones, or those its header built.
 #[derive(Default, Clone, Copy)]
-#[allow(clippy::enum_variant_names)]
 enum Codes {
     #[default]
     Fixed,
-    Codes,
-    Len,
-    Dist,
+    Built,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -447,14 +162,8 @@ struct Table {
     bits: usize,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct Flags(u8);
-
-impl Default for Flags {
-    fn default() -> Self {
-        Self::SANE
-    }
-}
 
 impl Flags {
     /// set if currently processing the last block
@@ -462,9 +171,6 @@ impl Flags {
 
     /// set if a custom dictionary was provided
     const HAVE_DICT: Self = Self(0b0000_0010);
-
-    /// if false, allow invalid distance too far
-    const SANE: Self = Self(0b0000_0100);
 
     pub(crate) const fn contains(self, other: Self) -> bool {
         debug_assert!(other.0.count_ones() == 1);
@@ -492,14 +198,16 @@ pub(crate) struct State<'a> {
     /// log base 2 of requested window size
     wbits: u8,
 
+    /// The fixed distance codes for the window, from `DISTFIX_BY_WINDOW`.
+    fixed_dist_codes: &'static [Code; 32],
+
     /// bitflag
     ///
     /// - bit 0 true if zlib
     /// - bit 1 true if gzip
-    /// - bit 2 true to validate check value
+    /// - bit 2 true to validate check value, which the decompressor always sets with bit 0 or 1,
+    ///   so the zlib and gzip wrappers' modes don't check it
     wrap: u8,
-
-    flush: InflateFlush,
 
     // allocated window if needed (capacity == 0 if unused)
     window: Window<'a>,
@@ -520,7 +228,9 @@ pub(crate) struct State<'a> {
     bit_reader: BitReader<'a>,
 
     writer: Writer<'a>,
-    total: usize,
+    /// The output written since the stream began, in 64 bits on every target, since a stream may
+    /// go on past 4 GiB, as a WebSocket connection with context takeover does.
+    total: u64,
 
     /// length of a block to copy
     length: usize,
@@ -549,17 +259,16 @@ pub(crate) struct State<'a> {
 
     error_message: Option<&'static str>,
 
-    /// place to store gzip header if needed
-    head: Option<&'a mut gz_header>,
-    dmax: usize,
-
     /// table for length/literal codes
     len_table: Table,
 
     /// table for dist codes
     dist_table: Table,
 
+    /// The code lengths' code, read only while reading a dynamic block's header, and its root
+    /// table's bits.
     codes_codes: [Code; crate::ENOUGH_LENS],
+    codes_bits: usize,
     len_codes: [Code; crate::ENOUGH_LENS],
     dist_codes: [Code; crate::ENOUGH_DISTS],
 
@@ -573,13 +282,36 @@ pub(crate) struct State<'a> {
 }
 
 impl<'a> State<'a> {
+    /// Whether the stream has ended, and all of its output is written.
+    pub(crate) fn is_done(&self) -> bool {
+        matches!(self.mode, Mode::Done)
+    }
+
+    /// The size of the allocation that holds the state and the window.
+    pub(crate) fn allocation_size(&self) -> usize {
+        self.total_allocation_size
+    }
+
+    /// Whether the stream is between blocks, or has ended, rather than inside a block or a
+    /// header or trailer. A raw stream that has read nothing is at its first block, since it has
+    /// no header.
+    pub(crate) fn is_between_blocks(&self) -> bool {
+        matches!(self.mode, Mode::Type | Mode::TypeDo | Mode::Done)
+            || (matches!(self.mode, Mode::Head) && self.wrap == 0)
+    }
+
+    /// Why the input is invalid.
+    pub(crate) fn error_reason(&self) -> &'static str {
+        self.error_message
+            .unwrap_or("invalid data\0")
+            .trim_end_matches('\0')
+    }
+
     fn new(reader: &'a [u8], writer: Writer<'a>) -> Self {
         let in_available = reader.len();
         let out_available = writer.capacity();
 
         Self {
-            flush: InflateFlush::NoFlush,
-
             flags: Flags::default(),
             wrap: 0,
             mode: Mode::Head,
@@ -589,6 +321,7 @@ impl<'a> State<'a> {
             dist_table: Table::default(),
 
             wbits: 0,
+            fixed_dist_codes: &self::inffixed_tbl::DISTFIX,
             offset: 0,
             extra: 0,
             back: 0,
@@ -603,7 +336,6 @@ impl<'a> State<'a> {
             total: 0,
 
             window: Window::empty(),
-            head: None,
 
             lens: [0u16; 320],
             work: [0u16; 288],
@@ -619,10 +351,10 @@ impl<'a> State<'a> {
             checksum: 0,
             crc_fold: Crc32Fold::new(),
 
-            dmax: 0,
             gzip_flags: 0,
 
             codes_codes: [Code::default(); crate::ENOUGH_LENS],
+            codes_bits: 0,
             len_codes: [Code::default(); crate::ENOUGH_LENS],
             dist_codes: [Code::default(); crate::ENOUGH_DISTS],
 
@@ -634,23 +366,15 @@ impl<'a> State<'a> {
     fn len_table_ref(&self) -> &[Code] {
         match self.len_table.codes {
             Codes::Fixed => &self::inffixed_tbl::LENFIX,
-            Codes::Codes => &self.codes_codes,
-            Codes::Len => &self.len_codes,
-            Codes::Dist => &self.dist_codes,
+            Codes::Built => &self.len_codes,
         }
     }
 
     fn dist_table_ref(&self) -> &[Code] {
         match self.dist_table.codes {
-            Codes::Fixed => &self::inffixed_tbl::DISTFIX,
-            Codes::Codes => &self.codes_codes,
-            Codes::Len => &self.len_codes,
-            Codes::Dist => &self.dist_codes,
+            Codes::Fixed => self.fixed_dist_codes,
+            Codes::Built => &self.dist_codes,
         }
-    }
-
-    fn len_table_get(&self, index: usize) -> Code {
-        self.len_table_ref()[index]
     }
 
     fn dist_table_get(&self, index: usize) -> Code {
@@ -699,7 +423,8 @@ impl State<'_> {
 
         macro_rules! load {
             () => {
-                mode = self.mode;
+                debug_assert!(matches!(self.mode, Mode::Len));
+                mode = CodeMode::Len;
                 writer = core::mem::replace(&mut self.writer, Writer::new(&mut []));
                 bit_reader = self.bit_reader;
             };
@@ -707,7 +432,7 @@ impl State<'_> {
 
         macro_rules! restore {
             () => {
-                self.mode = mode;
+                self.mode = mode.into();
                 self.writer = writer;
                 self.bit_reader = bit_reader;
             };
@@ -717,40 +442,22 @@ impl State<'_> {
 
         let len_table = match self.len_table.codes {
             Codes::Fixed => &self::inffixed_tbl::LENFIX[..],
-            Codes::Codes => &self.codes_codes,
-            Codes::Len => &self.len_codes,
-            Codes::Dist => &self.dist_codes,
+            Codes::Built => &self.len_codes,
         };
 
         let dist_table = match self.dist_table.codes {
-            Codes::Fixed => &self::inffixed_tbl::DISTFIX[..],
-            Codes::Codes => &self.codes_codes,
-            Codes::Len => &self.len_codes,
-            Codes::Dist => &self.dist_codes,
+            Codes::Fixed => &self.fixed_dist_codes[..],
+            Codes::Built => &self.dist_codes,
         };
 
         loop {
             mode = 'top: {
                 match mode {
-                    Mode::Len => {
-                        let avail_in = bit_reader.bytes_remaining();
-                        let avail_out = writer.remaining();
-
-                        // INFLATE_FAST_MIN_LEFT is important. It makes sure there is at least 32 bytes of free
-                        // space available. This means for many SIMD operations we don't need to process a
-                        // remainder; we just copy blindly, and a later operation will overwrite the extra copied
-                        // bytes
-                        if avail_in >= INFLATE_FAST_MIN_HAVE
-                            && avail_out >= INFLATE_FAST_MIN_LEFT
-                            && self.bit_reader.bits_in_buffer() < 8
-                        {
-                            restore!();
-                            // SAFETY: INFLATE_FAST_MIN_HAVE >= 15, and the bit buffer doesn't contain a whole byte
-                            // Note that the restore macro does not do anything that would
-                            // reduce the number of bytes available.
-                            unsafe { inflate_fast_help(self, 0) };
-                            return ControlFlow::Continue(());
-                        }
+                    CodeMode::Len => {
+                        // The fast path is not tried again here: the check before the loop chose
+                        // this one because the input or the output was too short for it, or the
+                        // bit buffer held a whole byte, and the loop only consumes input and output,
+                        // and leaves `self.bit_reader` as it was until it returns.
 
                         self.back = 0;
 
@@ -794,35 +501,33 @@ impl State<'_> {
                         self.length = here.val as usize;
 
                         if here.op == 0 {
-                            break 'top Mode::Lit;
+                            break 'top CodeMode::Lit;
                         } else if here.op & 32 != 0 {
                             // end of block
 
                             traceln!("inflate:         end of block");
 
                             self.back = usize::MAX;
-                            mode = Mode::Type;
 
                             restore!();
+                            self.mode = Mode::Type;
                             return ControlFlow::Continue(());
                         } else if here.op & 64 != 0 {
-                            mode = Mode::Bad;
                             {
                                 restore!();
+                                self.mode = Mode::Bad;
                                 let this = &mut *self;
                                 let msg: &'static str = "invalid literal/length code\0";
-                                #[cfg(all(feature = "std", test))]
-                                dbg!(msg);
                                 this.error_message = Some(msg);
                                 return ControlFlow::Break(ReturnCode::DataError);
                             }
                         } else {
                             // length code
                             self.extra = (here.op & MAX_BITS) as usize;
-                            break 'top Mode::LenExt;
+                            break 'top CodeMode::LenExt;
                         }
                     }
-                    Mode::Lit => {
+                    CodeMode::Lit => {
                         // NOTE: this branch must be kept in sync with its counterpart in `dispatch`
                         if writer.is_full() {
                             restore!();
@@ -832,9 +537,9 @@ impl State<'_> {
 
                         writer.push(self.length as u8);
 
-                        break 'top Mode::Len;
+                        break 'top CodeMode::Len;
                     }
-                    Mode::LenExt => {
+                    CodeMode::LenExt => {
                         // NOTE: this branch must be kept in sync with its counterpart in `dispatch`
                         let extra = self.extra;
 
@@ -856,9 +561,9 @@ impl State<'_> {
 
                         self.was = self.length;
 
-                        break 'top Mode::Dist;
+                        break 'top CodeMode::Dist;
                     }
-                    Mode::Dist => {
+                    CodeMode::Dist => {
                         // NOTE: this branch must be kept in sync with its counterpart in `dispatch`
 
                         // get distance code
@@ -904,16 +609,16 @@ impl State<'_> {
                         if here.op & 64 != 0 {
                             restore!();
                             self.mode = Mode::Bad;
-                            return ControlFlow::Break(self.bad("invalid distance code\0"));
+                            return ControlFlow::Break(self.bad(invalid_distance_reason(here)));
                         }
 
                         self.offset = here.val as usize;
 
                         self.extra = (here.op & MAX_BITS) as usize;
 
-                        break 'top Mode::DistExt;
+                        break 'top CodeMode::DistExt;
                     }
-                    Mode::DistExt => {
+                    CodeMode::DistExt => {
                         // NOTE: this branch must be kept in sync with its counterpart in `dispatch`
                         let extra = self.extra;
 
@@ -930,19 +635,11 @@ impl State<'_> {
                             self.back += extra;
                         }
 
-                        if INFLATE_STRICT && self.offset > self.dmax {
-                            restore!();
-                            self.mode = Mode::Bad;
-                            return ControlFlow::Break(
-                                self.bad("invalid distance code too far back\0"),
-                            );
-                        }
-
                         traceln!("inflate: distance {}", self.offset);
 
-                        break 'top Mode::Match;
+                        break 'top CodeMode::Match;
                     }
-                    Mode::Match => {
+                    CodeMode::Match => {
                         // NOTE: this branch must be kept in sync with its counterpart in `dispatch`
                         if writer.is_full() {
                             restore!();
@@ -962,16 +659,11 @@ impl State<'_> {
                             let mut copy = self.offset - copy;
 
                             if copy > self.window.have() {
-                                if self.flags.contains(Flags::SANE) {
-                                    restore!();
-                                    self.mode = Mode::Bad;
-                                    return ControlFlow::Break(
-                                        self.bad("invalid distance too far back\0"),
-                                    );
-                                }
-
-                                // TODO INFLATE_ALLOW_INVALID_DISTANCE_TOOFAR_ARRR
-                                panic!("INFLATE_ALLOW_INVALID_DISTANCE_TOOFAR_ARRR")
+                                restore!();
+                                self.mode = Mode::Bad;
+                                return ControlFlow::Break(
+                                    self.bad("invalid distance too far back\0"),
+                                );
                             }
 
                             let wnext = self.window.next();
@@ -1000,14 +692,13 @@ impl State<'_> {
                         self.length -= copy;
 
                         if self.length == 0 {
-                            break 'top Mode::Len;
+                            break 'top CodeMode::Len;
                         } else {
                             // otherwise it seems to recurse?
                             // self.match_()
-                            break 'top Mode::Match;
+                            break 'top CodeMode::Match;
                         }
                     }
-                    _ => unsafe { core::hint::unreachable_unchecked() },
                 }
             }
         }
@@ -1053,20 +744,12 @@ impl State<'_> {
 
                         // Gzip
                         if (self.wrap & 2) != 0 && self.bit_reader.hold() == 0x8b1f {
-                            if self.wbits == 0 {
-                                self.wbits = 15;
-                            }
-
                             let b0 = self.bit_reader.bits(8) as u8;
                             let b1 = (self.bit_reader.hold() >> 8) as u8;
                             self.checksum = crc32(crate::CRC32_INITIAL_VALUE, &[b0, b1]);
                             self.bit_reader.init_bits();
 
                             break 'blk Mode::Flags;
-                        }
-
-                        if let Some(header) = &mut self.head {
-                            header.done = -1;
                         }
 
                         // check if zlib header is allowed
@@ -1086,18 +769,13 @@ impl State<'_> {
                         self.bit_reader.drop_bits(4);
                         let len = self.bit_reader.bits(4) as u8 + 8;
 
-                        if len as i32 > MAX_WBITS || (self.wbits != 0 && len > self.wbits) {
+                        // The options always set the window's size: zlib's 0, the size in the
+                        // header, can't be expressed.
+                        if len as i32 > MAX_WBITS || len > self.wbits {
                             mode = Mode::Bad;
                             break 'label self.bad("invalid window size\0");
                         }
 
-                        // A value of zero will use the window size from the zlib header.
-                        if self.wbits == 0 {
-                            self.wbits = len;
-                            self.window.set_size(1 << len);
-                        }
-
-                        self.dmax = 1 << len;
                         self.gzip_flags = 0; // indicate zlib header
                         self.checksum = crate::ADLER32_INITIAL_VALUE as _;
 
@@ -1126,11 +804,7 @@ impl State<'_> {
                             break 'label self.bad("unknown header flags set\0");
                         }
 
-                        if let Some(head) = self.head.as_mut() {
-                            head.text = ((self.bit_reader.hold() >> 8) & 1) as i32;
-                        }
-
-                        if (self.gzip_flags & 0x0200) != 0 && (self.wrap & 4) != 0 {
+                        if (self.gzip_flags & 0x0200) != 0 {
                             let b0 = self.bit_reader.bits(8) as u8;
                             let b1 = (self.bit_reader.hold() >> 8) as u8;
                             self.checksum = crc32(self.checksum, &[b0, b1]);
@@ -1142,11 +816,8 @@ impl State<'_> {
                     }
                     Mode::Time => {
                         need_bits!(self, 32);
-                        if let Some(head) = self.head.as_mut() {
-                            head.time = self.bit_reader.hold() as z_size;
-                        }
 
-                        if (self.gzip_flags & 0x0200) != 0 && (self.wrap & 4) != 0 {
+                        if (self.gzip_flags & 0x0200) != 0 {
                             let bytes = (self.bit_reader.hold() as u32).to_le_bytes();
                             self.checksum = crc32(self.checksum, &bytes);
                         }
@@ -1157,12 +828,8 @@ impl State<'_> {
                     }
                     Mode::Os => {
                         need_bits!(self, 16);
-                        if let Some(head) = self.head.as_mut() {
-                            head.xflags = (self.bit_reader.hold() & 0xff) as i32;
-                            head.os = (self.bit_reader.hold() >> 8) as i32;
-                        }
 
-                        if (self.gzip_flags & 0x0200) != 0 && (self.wrap & 4) != 0 {
+                        if (self.gzip_flags & 0x0200) != 0 {
                             let bytes = (self.bit_reader.hold() as u16).to_le_bytes();
                             self.checksum = crc32(self.checksum, &bytes);
                         }
@@ -1177,17 +844,12 @@ impl State<'_> {
 
                             // self.length (and head.extra_len) represent the length of the extra field
                             self.length = self.bit_reader.hold() as usize;
-                            if let Some(head) = self.head.as_mut() {
-                                head.extra_len = self.length as u32;
-                            }
 
-                            if (self.gzip_flags & 0x0200) != 0 && (self.wrap & 4) != 0 {
+                            if (self.gzip_flags & 0x0200) != 0 {
                                 let bytes = (self.bit_reader.hold() as u16).to_le_bytes();
                                 self.checksum = crc32(self.checksum, &bytes);
                             }
                             self.bit_reader.init_bits();
-                        } else if let Some(head) = self.head.as_mut() {
-                            head.extra = core::ptr::null_mut();
                         }
 
                         break 'blk Mode::Extra;
@@ -1199,43 +861,8 @@ impl State<'_> {
                                 Ord::min(self.length, self.bit_reader.bytes_remaining());
 
                             if extra_available > 0 {
-                                if let Some(head) = self.head.as_mut() {
-                                    if !head.extra.is_null() {
-                                        // at `head.extra`, the caller has reserved `head.extra_max` bytes.
-                                        // in the deflated byte stream, we've found a gzip header with
-                                        // `head.extra_len` bytes of data. We must be careful because
-                                        // `head.extra_len` may be larger than `head.extra_max`.
-
-                                        // how many bytes we've already written into `head.extra`
-                                        let written_so_far = head.extra_len as usize - self.length;
-
-                                        // min of number of bytes available at dst and at src
-                                        let count = Ord::min(
-                                            (head.extra_max as usize)
-                                                .saturating_sub(written_so_far),
-                                            extra_available,
-                                        );
-
-                                        // SAFETY: location where we'll write: this saturates at the
-                                        // `head.extra.add(head.extra.max)` to prevent UB
-                                        let next_write_offset =
-                                            Ord::min(written_so_far, head.extra_max as usize);
-
-                                        unsafe {
-                                            // SAFETY: count is effectively bounded by head.extra_max
-                                            // and bit_reader.bytes_remaining(), so the count won't
-                                            // go out of bounds.
-                                            core::ptr::copy_nonoverlapping(
-                                                self.bit_reader.as_mut_ptr(),
-                                                head.extra.add(next_write_offset),
-                                                count,
-                                            );
-                                        }
-                                    }
-                                }
-
                                 // Checksum
-                                if (self.gzip_flags & 0x0200) != 0 && (self.wrap & 4) != 0 {
+                                if (self.gzip_flags & 0x0200) != 0 {
                                     let extra_slice =
                                         &self.bit_reader.as_slice()[..extra_available];
                                     self.checksum = crc32(self.checksum, extra_slice)
@@ -1274,28 +901,8 @@ impl State<'_> {
                             };
 
                             // if the header has space, store as much as possible in there
-                            if let Some(head) = self.head.as_mut() {
-                                if !head.name.is_null() {
-                                    let remaining_name_bytes = (head.name_max as usize)
-                                        .checked_sub(self.length)
-                                        .expect("name out of bounds");
-                                    let copy = Ord::min(name_slice.len(), remaining_name_bytes);
 
-                                    unsafe {
-                                        // SAFETY: copy is effectively bound by the name length and
-                                        // head.name_max, so this won't go out of bounds.
-                                        core::ptr::copy_nonoverlapping(
-                                            name_slice.as_ptr(),
-                                            head.name.add(self.length),
-                                            copy,
-                                        )
-                                    };
-
-                                    self.length += copy;
-                                }
-                            }
-
-                            if (self.gzip_flags & 0x0200) != 0 && (self.wrap & 4) != 0 {
+                            if (self.gzip_flags & 0x0200) != 0 {
                                 self.checksum = crc32(self.checksum, name_slice);
                             }
 
@@ -1305,8 +912,6 @@ impl State<'_> {
                             if !reached_end && self.bit_reader.bytes_remaining() == 0 {
                                 break 'label self.inflate_leave(ReturnCode::Ok);
                             }
-                        } else if let Some(head) = self.head.as_mut() {
-                            head.name = core::ptr::null_mut();
                         }
 
                         self.length = 0;
@@ -1331,28 +936,8 @@ impl State<'_> {
                             };
 
                             // if the header has space, store as much as possible in there
-                            if let Some(head) = self.head.as_mut() {
-                                if !head.comment.is_null() {
-                                    let remaining_comm_bytes = (head.comm_max as usize)
-                                        .checked_sub(self.length)
-                                        .expect("comm out of bounds");
-                                    let copy = Ord::min(comment_slice.len(), remaining_comm_bytes);
 
-                                    unsafe {
-                                        // SAFETY: copy is effectively bound by the comment length and
-                                        // head.comm_max, so this won't go out of bounds.
-                                        core::ptr::copy_nonoverlapping(
-                                            comment_slice.as_ptr(),
-                                            head.comment.add(self.length),
-                                            copy,
-                                        )
-                                    };
-
-                                    self.length += copy;
-                                }
-                            }
-
-                            if (self.gzip_flags & 0x0200) != 0 && (self.wrap & 4) != 0 {
+                            if (self.gzip_flags & 0x0200) != 0 {
                                 self.checksum = crc32(self.checksum, comment_slice);
                             }
 
@@ -1362,8 +947,6 @@ impl State<'_> {
                             if !reached_end && self.bit_reader.bytes_remaining() == 0 {
                                 break 'label self.inflate_leave(ReturnCode::Ok);
                             }
-                        } else if let Some(head) = self.head.as_mut() {
-                            head.comment = core::ptr::null_mut();
                         }
 
                         break 'blk Mode::HCrc;
@@ -1372,9 +955,7 @@ impl State<'_> {
                         if (self.gzip_flags & 0x0200) != 0 {
                             need_bits!(self, 16);
 
-                            if (self.wrap & 4) != 0
-                                && self.bit_reader.hold() as u32 != (self.checksum & 0xffff)
-                            {
+                            if self.bit_reader.hold() as u32 != (self.checksum & 0xffff) {
                                 mode = Mode::Bad;
                                 break 'label self.bad("header crc mismatch\0");
                             }
@@ -1382,29 +963,15 @@ impl State<'_> {
                             self.bit_reader.init_bits();
                         }
 
-                        if let Some(head) = self.head.as_mut() {
-                            head.hcrc = (self.gzip_flags >> 9) & 1;
-                            head.done = 1;
-                        }
-
-                        // compute crc32 checksum if not in raw mode
-                        if (self.wrap & 4 != 0) && self.gzip_flags != 0 {
-                            self.crc_fold = Crc32Fold::new();
-                            self.checksum = crate::CRC32_INITIAL_VALUE;
-                        }
+                        // compute crc32 checksum: a gzip header's flags include its method, so
+                        // they are never 0, zlib's
+                        self.crc_fold = Crc32Fold::new();
+                        self.checksum = crate::CRC32_INITIAL_VALUE;
 
                         break 'blk Mode::Type;
                     }
                     Mode::Type => {
-                        use InflateFlush::*;
-
-                        match self.flush {
-                            Block | Trees => break 'label ReturnCode::Ok,
-                            NoFlush | SyncFlush | Finish => {
-                                // NOTE: this is slightly different to what zlib-rs does!
-                                break 'blk Mode::TypeDo;
-                            }
-                        }
+                        break 'blk Mode::TypeDo;
                     }
                     Mode::TypeDo => {
                         if self.flags.contains(Flags::IS_LAST_BLOCK) {
@@ -1438,15 +1005,9 @@ impl State<'_> {
                                     bits: 5,
                                 };
 
-                                mode = Mode::Len_;
-
                                 self.bit_reader.drop_bits(2);
 
-                                if let InflateFlush::Trees = self.flush {
-                                    break 'label self.inflate_leave(ReturnCode::Ok);
-                                } else {
-                                    break 'blk Mode::Len_;
-                                }
+                                break 'blk Mode::Len_;
                             }
                             0b10 => {
                                 traceln!("inflate:     dynamic codes block (last = {last})");
@@ -1455,17 +1016,14 @@ impl State<'_> {
 
                                 break 'blk Mode::Table;
                             }
-                            0b11 => {
+                            // `bits(2)` is two bits, so this is 0b11.
+                            _ => {
                                 traceln!("inflate:     invalid block type");
 
                                 self.bit_reader.drop_bits(2);
 
                                 mode = Mode::Bad;
                                 break 'label self.bad("invalid block type\0");
-                            }
-                            _ => {
-                                // LLVM will optimize this branch away
-                                unreachable!("BitReader::bits(2) only yields a value of two bits, so this match is already exhaustive")
                             }
                         }
                     }
@@ -1488,13 +1046,7 @@ impl State<'_> {
 
                         self.bit_reader.init_bits();
 
-                        mode = Mode::CopyBlock;
-
-                        if let InflateFlush::Trees = self.flush {
-                            break 'label self.inflate_leave(ReturnCode::Ok);
-                        } else {
-                            break 'blk Mode::CopyBlock;
-                        }
+                        break 'blk Mode::CopyBlock;
                     }
                     Mode::CopyBlock => {
                         loop {
@@ -1520,18 +1072,16 @@ impl State<'_> {
                         break 'blk Mode::Type;
                     }
                     Mode::Check => {
-                        if !cfg!(feature = "__internal-fuzz-disable-checksum") && self.wrap != 0 {
+                        if self.wrap != 0 {
                             need_bits!(self, 32);
 
-                            self.total = self.total.wrapping_add(self.writer.len());
+                            self.total = self.total.wrapping_add(self.writer.len() as u64);
 
-                            if self.wrap & 4 != 0 {
-                                if self.gzip_flags != 0 {
-                                    self.crc_fold.fold(self.writer.filled(), self.checksum);
-                                    self.checksum = self.crc_fold.finish();
-                                } else {
-                                    self.checksum = adler32(self.checksum, self.writer.filled());
-                                }
+                            if self.gzip_flags != 0 {
+                                self.crc_fold.fold(self.writer.filled(), self.checksum);
+                                self.checksum = self.crc_fold.finish();
+                            } else {
+                                self.checksum = adler32(self.checksum, self.writer.filled());
                             }
 
                             let given_checksum = if self.gzip_flags != 0 {
@@ -1542,7 +1092,9 @@ impl State<'_> {
 
                             self.out_available = self.writer.capacity() - self.writer.len();
 
-                            if self.wrap & 4 != 0 && given_checksum != self.checksum {
+                            // Fuzzing skips the comparison, so that the fuzzer needn't compute
+                            // checksums to reach the code after them.
+                            if !cfg!(fuzzing) && given_checksum != self.checksum {
                                 mode = Mode::Bad;
                                 break 'label self.bad("incorrect data check\0");
                             }
@@ -1568,13 +1120,14 @@ impl State<'_> {
                         // NOTE: this branch must be kept in sync with its counterpart in `len_and_friends`
                         let extra = self.extra;
 
-                        // get extra bits, if any
-                        if extra != 0 {
-                            need_bits!(self, extra);
-                            self.length += self.bit_reader.bits(extra) as usize;
-                            self.bit_reader.drop_bits(extra as u8);
-                            self.back += extra;
-                        }
+                        // Only `len_and_friends` goes on to `LenExt`, and it stops there only when
+                        // the input ends in the extra bits, so there are some. (`DistExt`, which
+                        // `Dist` below goes on to, can have none.)
+                        debug_assert_ne!(extra, 0);
+                        need_bits!(self, extra);
+                        self.length += self.bit_reader.bits(extra) as usize;
+                        self.bit_reader.drop_bits(extra as u8);
+                        self.back += extra;
 
                         traceln!("inflate: length {}", self.length);
 
@@ -1633,7 +1186,7 @@ impl State<'_> {
 
                         if here.op & 64 != 0 {
                             mode = Mode::Bad;
-                            break 'label self.bad("invalid distance code\0");
+                            break 'label self.bad(invalid_distance_reason(here));
                         }
 
                         self.offset = here.val as usize;
@@ -1651,11 +1204,6 @@ impl State<'_> {
                             self.offset += self.bit_reader.bits(extra) as usize;
                             self.bit_reader.drop_bits(extra as u8);
                             self.back += extra;
-                        }
-
-                        if INFLATE_STRICT && self.offset > self.dmax {
-                            mode = Mode::Bad;
-                            break 'label self.bad("invalid distance code too far back\0");
                         }
 
                         traceln!("inflate: distance {}", self.offset);
@@ -1683,13 +1231,8 @@ impl State<'_> {
                                 let mut copy = self.offset - copy;
 
                                 if copy > self.window.have() {
-                                    if self.flags.contains(Flags::SANE) {
-                                        mode = Mode::Bad;
-                                        break 'label self.bad("invalid distance too far back\0");
-                                    }
-
-                                    // TODO INFLATE_ALLOW_INVALID_DISTANCE_TOOFAR_ARRR
-                                    panic!("INFLATE_ALLOW_INVALID_DISTANCE_TOOFAR_ARRR")
+                                    mode = Mode::Bad;
+                                    break 'label self.bad("invalid distance too far back\0");
                                 }
 
                                 let wnext = self.window.next();
@@ -1776,8 +1319,7 @@ impl State<'_> {
                         };
 
                         self.next = used;
-                        self.len_table.codes = Codes::Codes;
-                        self.len_table.bits = root;
+                        self.codes_bits = root;
 
                         self.have = 0;
 
@@ -1786,8 +1328,8 @@ impl State<'_> {
                     Mode::CodeLens => {
                         while self.have < self.nlen + self.ndist {
                             let here = loop {
-                                let bits = self.bit_reader.bits(self.len_table.bits);
-                                let here = self.len_table_get(bits as usize);
+                                let bits = self.bit_reader.bits(self.codes_bits);
+                                let here = self.codes_codes[bits as usize];
                                 if here.bits <= self.bit_reader.bits_in_buffer() {
                                     break here;
                                 }
@@ -1873,12 +1415,14 @@ impl State<'_> {
                             break 'label self.bad("invalid literal/lengths set\0");
                         };
 
-                        self.len_table.codes = Codes::Len;
+                        self.len_table.codes = Codes::Built;
                         self.len_table.bits = root;
                         self.next = used;
 
                         let InflateTable::Success { root, used } = inflate_table(
-                            CodeType::Dists,
+                            CodeType::Dists {
+                                window_bits: self.wbits,
+                            },
                             &self.lens[self.nlen..][..self.ndist],
                             &mut self.dist_codes,
                             9,
@@ -1889,14 +1433,8 @@ impl State<'_> {
                         };
 
                         self.dist_table.bits = root;
-                        self.dist_table.codes = Codes::Dist;
+                        self.dist_table.codes = Codes::Built;
                         self.next += used;
-
-                        mode = Mode::Len_;
-
-                        if matches!(self.flush, InflateFlush::Trees) {
-                            break 'label self.inflate_leave(ReturnCode::Ok);
-                        }
 
                         break 'blk Mode::Len_;
                     }
@@ -1924,25 +1462,15 @@ impl State<'_> {
                     }
                     Mode::Bad => {
                         let msg = "repeated call with bad state\0";
-                        #[cfg(all(feature = "std", test))]
-                        dbg!(msg);
                         self.error_message.get_or_insert(msg);
 
                         break 'label ReturnCode::DataError;
-                    }
-                    Mode::Mem => {
-                        break 'label ReturnCode::MemError;
-                    }
-                    Mode::Sync => {
-                        break 'label ReturnCode::StreamError;
                     }
                     Mode::Length => {
                         // for gzip, last bytes contain LENGTH
                         if self.wrap != 0 && self.gzip_flags != 0 {
                             need_bits!(self, 32);
-                            if (self.wrap & 0b100) != 0
-                                && self.bit_reader.hold() as u32 != self.total as u32
-                            {
+                            if self.bit_reader.hold() as u32 != self.total as u32 {
                                 mode = Mode::Bad;
                                 break 'label self.bad("incorrect length check\0");
                             }
@@ -1964,8 +1492,6 @@ impl State<'_> {
     }
 
     fn bad(&mut self, msg: &'static str) -> ReturnCode {
-        #[cfg(all(feature = "std", test))]
-        dbg!(msg);
         self.error_message = Some(msg);
         self.inflate_leave(ReturnCode::DataError)
     }
@@ -1976,25 +1502,16 @@ impl State<'_> {
         // actual logic is in `inflate` itself
         return_code
     }
+}
 
-    /// Stored in the `z_stream.data_type` field
-    fn decoding_state(&self) -> i32 {
-        let bit_reader_bits = self.bit_reader.bits_in_buffer() as i32;
-        debug_assert!(bit_reader_bits < 64);
-
-        let last = if self.flags.contains(Flags::IS_LAST_BLOCK) {
-            64
-        } else {
-            0
-        };
-
-        let mode = match self.mode {
-            Mode::Type => 128,
-            Mode::Len_ | Mode::CopyBlock => 256,
-            _ => 0,
-        };
-
-        bit_reader_bits | last | mode
+/// Why an invalid distance code is refused: one whose distances all go back further than the
+/// window, which RFC 1951 §3.2 makes invalid, or one that is never valid.
+#[cold]
+fn invalid_distance_reason(here: Code) -> &'static str {
+    if here.val == inftrees::TOO_FAR_BACK {
+        "invalid distance too far back\0"
+    } else {
+        "invalid distance code\0"
     }
 }
 
@@ -2017,7 +1534,9 @@ unsafe fn inflate_fast_help(state: &mut State, start: usize) {
 /// # Safety
 ///
 /// `state.bit_reader` must have at least 15 bytes available to read, as
-/// indicated by `state.bit_reader.bytes_remaining() >= 15`
+/// indicated by `state.bit_reader.bytes_remaining() >= 15`, and must not
+/// contain a whole byte in the bit buffer. The CPU must support the `avx2`,
+/// `bmi1` and `bmi2` target features.
 #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
 #[target_feature(enable = "avx2")]
 #[target_feature(enable = "bmi2")]
@@ -2030,7 +1549,8 @@ unsafe fn inflate_fast_help_avx2(state: &mut State, start: usize) {
 /// # Safety
 ///
 /// `state.bit_reader` must have at least 15 bytes available to read, as
-/// indicated by `state.bit_reader.bytes_remaining() >= 15`
+/// indicated by `state.bit_reader.bytes_remaining() >= 15`, and must not
+/// contain a whole byte in the bit buffer.
 unsafe fn inflate_fast_help_vanilla(state: &mut State, start: usize) {
     // SAFETY: `bytes_remaining` checked by our caller
     unsafe { inflate_fast_help_impl::<{ CpuFeatures::NONE }>(state, start) };
@@ -2039,7 +1559,8 @@ unsafe fn inflate_fast_help_vanilla(state: &mut State, start: usize) {
 /// # Safety
 ///
 /// `state.bit_reader` must have at least 15 bytes available to read, as
-/// indicated by `state.bit_reader.bytes_remaining() >= 15`
+/// indicated by `state.bit_reader.bytes_remaining() >= 15`, and must not
+/// contain a whole byte in the bit buffer.
 #[inline(always)]
 unsafe fn inflate_fast_help_impl<const FEATURES: usize>(state: &mut State, _start: usize) {
     let mut bit_reader = BitReader::new(&[]);
@@ -2056,18 +1577,15 @@ unsafe fn inflate_fast_help_impl<const FEATURES: usize>(state: &mut State, _star
     let lmask = (1u64 << state.len_table.bits) - 1;
     let dmask = (1u64 << state.dist_table.bits) - 1;
 
-    // TODO verify if this is relevant for us
-    let extra_safe = false;
-
     let window_size = state.window.size();
 
     let mut bad = None;
 
-    if bit_reader.bits_in_buffer() < 10 {
-        debug_assert!(bit_reader.bytes_remaining() >= 15);
-        // Safety: Caller ensured that bit_reader has >= 15 bytes available; refill only needs 8.
-        unsafe { bit_reader.refill() };
-    }
+    // The caller leaves less than a byte in the buffer, so zlib-rs's check for fewer than 10 bits
+    // before this refill always passes.
+    debug_assert!(bit_reader.bits_in_buffer() < 8);
+    // SAFETY: the caller ensured that bit_reader has >= 15 bytes available; refill only needs 8.
+    unsafe { bit_reader.refill() };
     // We had at least 15 bytes in the slice, plus whatever was in the buffer. After filling the
     // buffer from the slice, we now have at least 8 bytes remaining in the slice, plus a full buffer.
     debug_assert!(
@@ -2089,7 +1607,7 @@ unsafe fn inflate_fast_help_impl<const FEATURES: usize>(state: &mut State, _star
             let bits = bit_reader.bits_in_buffer();
             let hold = bit_reader.hold();
 
-            // Safety: As described in the comments for the debug_assert at the start of
+            // SAFETY: As described in the comments for the debug_assert at the start of
             // the `outer` loop, it is guaranteed that `bit_reader.bytes_remaining() >= 8` here,
             // which satisfies the safety precondition for `refill`. And, because the total
             // number of bytes in `bit_reader`'s buffer plus its slice is at least 15, and
@@ -2137,9 +1655,9 @@ unsafe fn inflate_fast_help_impl<const FEATURES: usize>(state: &mut State, _star
                 // but we may need to refill here in the worst case
                 if bit_reader.bits_in_buffer() < MAX_BITS + MAX_DIST_EXTRA_BITS {
                     debug_assert!(bit_reader.bytes_remaining() >= 8);
-                    // Safety: On the first iteration of the `dolen` loop, we can rely on the
+                    // SAFETY: On the first iteration of the `dolen` loop, we can rely on the
                     // invariant documented for the previous `refill` call above: after that
-                    // operation, `bit_reader.bytes_remining >= 8`, which satisfies the safety
+                    // operation, `bit_reader.bytes_remaining >= 8`, which satisfies the safety
                     // precondition for this call. For subsequent iterations, this invariant
                     // remains true because nothing else within the `dolen` loop consumes data
                     // from the slice.
@@ -2154,12 +1672,6 @@ unsafe fn inflate_fast_help_impl<const FEATURES: usize>(state: &mut State, _star
                         let op = op & MAX_BITS;
                         let dist = here.val + bit_reader.bits(op as usize) as u16;
 
-                        if INFLATE_STRICT && dist as usize > state.dmax {
-                            bad = Some("invalid distance too far back\0");
-                            state.mode = Mode::Bad;
-                            break 'outer;
-                        }
-
                         bit_reader.drop_bits(op);
 
                         // max distance in output
@@ -2168,13 +1680,9 @@ unsafe fn inflate_fast_help_impl<const FEATURES: usize>(state: &mut State, _star
                         if dist as usize > written {
                             // copy fropm the window
                             if (dist as usize - written) > state.window.have() {
-                                if state.flags.contains(Flags::SANE) {
-                                    bad = Some("invalid distance too far back\0");
-                                    state.mode = Mode::Bad;
-                                    break 'outer;
-                                }
-
-                                panic!("INFLATE_ALLOW_INVALID_DISTANCE_TOOFAR_ARRR")
+                                bad = Some("invalid distance too far back\0");
+                                state.mode = Mode::Bad;
+                                break 'outer;
                             }
 
                             let mut op = dist as usize - written;
@@ -2228,8 +1736,6 @@ unsafe fn inflate_fast_help_impl<const FEATURES: usize>(state: &mut State, _star
                                     len as usize - op,
                                 );
                             }
-                        } else if extra_safe {
-                            todo!()
                         } else {
                             writer.copy_match_with_features::<FEATURES>(dist as usize, len as usize)
                         }
@@ -2238,7 +1744,7 @@ unsafe fn inflate_fast_help_impl<const FEATURES: usize>(state: &mut State, _star
                         here = dcode[(here.val + bit_reader.bits(op as usize) as u16) as usize];
                         continue 'dodist;
                     } else {
-                        bad = Some("invalid distance code\0");
+                        bad = Some(invalid_distance_reason(here));
                         state.mode = Mode::Bad;
                         break 'outer;
                     }
@@ -2284,20 +1790,6 @@ unsafe fn inflate_fast_help_impl<const FEATURES: usize>(state: &mut State, _star
     }
 }
 
-pub fn prime(stream: &mut InflateStream, bits: i32, value: i32) -> ReturnCode {
-    if bits == 0 {
-        /* fall through */
-    } else if bits < 0 {
-        stream.state.bit_reader.init_bits();
-    } else if bits > 16 || stream.state.bit_reader.bits_in_buffer() + bits as u8 > 32 {
-        return ReturnCode::StreamError;
-    } else {
-        stream.state.bit_reader.prime(bits as u8, value as u64);
-    }
-
-    ReturnCode::Ok
-}
-
 struct InflateAllocOffsets {
     total_size: usize,
     state_pos: usize,
@@ -2305,7 +1797,7 @@ struct InflateAllocOffsets {
 }
 
 impl InflateAllocOffsets {
-    fn new() -> Self {
+    fn new(window_bits: usize) -> Self {
         use core::mem::size_of;
 
         // 64B padding for SIMD operations. This allows unaligned operations (up to 512-bit) to run
@@ -2319,7 +1811,7 @@ impl InflateAllocOffsets {
 
         /* Define sizes */
         let state_size = size_of::<State>();
-        let window_size = (1 << MAX_WBITS) + WINDOW_PAD_SIZE;
+        let window_size = (1 << window_bits) + WINDOW_PAD_SIZE;
 
         /* Calculate relative buffer positions and paddings */
         let state_pos = curr_size.next_multiple_of(ALIGN_SIZE);
@@ -2340,132 +1832,106 @@ impl InflateAllocOffsets {
     }
 }
 
-/// Configuration for decompresssion.
+/// Creates a stream for `wrap` (0 for raw DEFLATE, 1 for zlib and 2 for gzip, with 4 added to
+/// check the checksum) with a window of `1 << window_bits` bytes.
+pub(crate) fn init(wrap: u8, window_bits: u8) -> InflateStream<'static> {
+    debug_assert!((MIN_WBITS..=MAX_WBITS).contains(&i32::from(window_bits)));
+
+    let total_allocation_size = allocation_size(window_bits);
+    let allocation_start = Allocator.allocate_slice_raw::<u8>(total_allocation_size);
+    // SAFETY: the allocation was just made for `total_allocation_size` bytes, and nothing else
+    // refers to it.
+    unsafe { init_in(wrap, window_bits, allocation_start, total_allocation_size) }
+}
+
+/// The size of the allocation that a window of `1 << window_bits` bytes needs.
+pub(crate) fn allocation_size(window_bits: u8) -> usize {
+    InflateAllocOffsets::new(usize::from(window_bits)).total_size
+}
+
+/// Starts a new stream for `wrap` and `window_bits` in the stream's allocation, or returns false,
+/// changing nothing, when they need a larger one.
+pub(crate) fn reinit(stream: &mut InflateStream<'static>, wrap: u8, window_bits: u8) -> bool {
+    let total_allocation_size = stream.state.total_allocation_size;
+    if allocation_size(window_bits) > total_allocation_size {
+        return false;
+    }
+    // SAFETY: the stream's allocation comes from `allocate_slice_raw`, so its pointer isn't null.
+    let allocation_start = unsafe { NonNull::new_unchecked(stream.state.allocation_start) };
+    // SAFETY: the allocation is the stream's own, of `total_allocation_size` bytes, and the old
+    // stream is forgotten below without being used again, so the new one is the only one to
+    // refer to it. The state holds nothing that needs dropping.
+    let new = unsafe { init_in(wrap, window_bits, allocation_start, total_allocation_size) };
+    core::mem::forget(core::mem::replace(stream, new));
+    true
+}
+
+/// Makes a stream in an allocation of `total_allocation_size` bytes from `Allocator`.
 ///
-/// Used with [`decompress_slice`].
-#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
-pub struct InflateConfig {
-    pub window_bits: i32,
-}
-
-impl Default for InflateConfig {
-    fn default() -> Self {
-        Self {
-            window_bits: DEF_WBITS,
-        }
-    }
-}
-
-/// Initialize the stream in an inflate state
-pub fn init(stream: &mut z_stream, config: InflateConfig) -> ReturnCode {
-    stream.msg = core::ptr::null_mut();
-
-    // for safety we must really make sure that alloc and free are consistent
-    // this is a (slight) deviation from stock zlib. In this crate we pick the rust
-    // allocator as the default, but `libz-rs-sys` configures the C allocator
-    #[cfg(feature = "rust-allocator")]
-    if stream.zalloc.is_none() || stream.zfree.is_none() {
-        stream.configure_default_rust_allocator()
-    }
-
-    #[cfg(feature = "c-allocator")]
-    if stream.zalloc.is_none() || stream.zfree.is_none() {
-        stream.configure_default_c_allocator()
-    }
-
-    if stream.zalloc.is_none() || stream.zfree.is_none() {
-        return ReturnCode::StreamError;
-    }
-
+/// # Safety
+///
+/// `allocation_start` must come from `Allocator.allocate_slice_raw::<u8>(total_allocation_size)`,
+/// with `total_allocation_size` at least `allocation_size(window_bits)`, and nothing else may use
+/// the allocation afterwards: the stream owns it and frees it when dropped.
+unsafe fn init_in(
+    wrap: u8,
+    window_bits: u8,
+    allocation_start: NonNull<u8>,
+    total_allocation_size: usize,
+) -> InflateStream<'static> {
+    crate::cpu_features::detect();
     let mut state = State::new(&[], Writer::new(&mut []));
 
     // TODO this can change depending on the used/supported SIMD instructions
     state.chunksize = 32;
 
-    let alloc = Allocator {
-        zalloc: stream.zalloc.unwrap(),
-        zfree: stream.zfree.unwrap(),
-        opaque: stream.opaque,
-        _marker: PhantomData,
-    };
-    let allocs = InflateAllocOffsets::new();
+    let alloc = Allocator;
+    let allocs = InflateAllocOffsets::new(usize::from(window_bits));
+    debug_assert!(allocs.total_size <= total_allocation_size);
 
-    let Some(allocation_start) = alloc.allocate_slice_raw::<u8>(allocs.total_size) else {
-        return ReturnCode::MemError;
-    };
+    // The allocator aligns every allocation to 64 bytes.
+    let buf = allocation_start.as_ptr();
 
-    let address = allocation_start.as_ptr() as usize;
-    let align_offset = address.next_multiple_of(64) - address;
-    let buf = unsafe { allocation_start.as_ptr().add(align_offset) };
-
+    // SAFETY: `InflateAllocOffsets` places the window inside the allocation, apart from the state.
     let window_allocation = unsafe { buf.add(allocs.window_pos) };
-    let window_len = (1 << MAX_WBITS) + 64;
+    let window_len = (1 << window_bits) + Window::padding();
     // Window accessors borrow the full backing buffer, including unused history and padding.
+    // SAFETY: the window's place in the allocation has room for `window_len` bytes.
     unsafe { window_allocation.write_bytes(0, window_len) };
+    // SAFETY: the bytes were initialized above, and only the window refers to them.
     let window =
-        unsafe { Window::from_padded_raw_parts(window_allocation, window_len, 1 << MAX_WBITS) };
+        unsafe { Window::from_padded_raw_parts(window_allocation, window_len, 1 << window_bits) };
     state.window = window;
+    state.allocation_start = allocation_start.as_ptr();
+    state.total_allocation_size = total_allocation_size;
+    state.wrap = wrap;
+    state.wbits = window_bits;
+    state.fixed_dist_codes = &self::inffixed_tbl::DISTFIX_BY_WINDOW[usize::from(window_bits) - 9];
 
+    // SAFETY: `allocs.state_pos` is inside the allocation, aligned to 64 bytes and apart from the
+    // window, with room for a `State`.
     let state_allocation = unsafe { buf.add(allocs.state_pos).cast::<State>() };
+    // SAFETY: as above; the memory is uninitialized, so it is written without dropping anything.
     unsafe { state_allocation.write(state) };
-    stream.state = state_allocation.cast::<internal_state>();
 
-    // SAFETY: we've correctly initialized the stream to be an InflateStream
-    if let Some(stream) = unsafe { InflateStream::from_stream_mut(stream) } {
-        stream.state.allocation_start = allocation_start.as_ptr();
-        stream.state.total_allocation_size = allocs.total_size;
-        let ret = reset_with_config(stream, config);
+    let mut stream = InflateStream {
+        next_in: core::ptr::null_mut(),
+        avail_in: 0,
+        total_in: 0,
+        next_out: core::ptr::null_mut(),
+        avail_out: 0,
+        total_out: 0,
+        // SAFETY: the state was written above, and only this stream refers to it.
+        state: unsafe { WeakRefMut::from_ptr(NonNull::new_unchecked(state_allocation)) },
+        alloc,
+        adler: 0,
+    };
 
-        if ret != ReturnCode::Ok {
-            // SAFETY: We're not writing uninit into stream or any of its fields
-            end(unsafe { stream.as_partially_init().as_maybe_uninit() });
-        }
-
-        ret
-    } else {
-        ReturnCode::StreamError
-    }
+    reset(&mut stream);
+    stream
 }
 
-pub fn reset_with_config(stream: &mut InflateStream, config: InflateConfig) -> ReturnCode {
-    let mut window_bits = config.window_bits;
-    let wrap;
-
-    if window_bits < 0 {
-        wrap = 0;
-
-        if window_bits < -MAX_WBITS {
-            return ReturnCode::StreamError;
-        }
-
-        window_bits = -window_bits;
-    } else {
-        wrap = (window_bits >> 4) + 5; // TODO wth?
-
-        if window_bits < 48 {
-            window_bits &= MAX_WBITS;
-        }
-    }
-
-    if window_bits != 0 && !(MIN_WBITS..=MAX_WBITS).contains(&window_bits) {
-        traceln!("invalid windowBits");
-        return ReturnCode::StreamError;
-    }
-
-    stream.state.wrap = wrap as u8;
-    stream.state.wbits = window_bits as _;
-    stream.state.window.set_size(
-        1 << if window_bits == 0 {
-            MAX_WBITS
-        } else {
-            window_bits
-        },
-    );
-
-    reset(stream)
-}
-
-pub fn reset(stream: &mut InflateStream) -> ReturnCode {
+pub(crate) fn reset(stream: &mut InflateStream) {
     // reset the state of the window
     stream.state.window.clear();
 
@@ -2474,14 +1940,22 @@ pub fn reset(stream: &mut InflateStream) -> ReturnCode {
     reset_keep(stream)
 }
 
-pub fn reset_keep(stream: &mut InflateStream) -> ReturnCode {
+/// Sets the count of the output written, as if the stream had written that much, so that tests can
+/// read past 4 GiB without writing it.
+#[cfg(test)]
+pub(crate) fn set_output_size(stream: &mut InflateStream, size: u64) {
+    stream.state.total = size;
+    stream.total_out = size;
+}
+
+/// Starts a new stream, keeping the window, so that the new stream can refer to the old one's
+/// output.
+pub(crate) fn reset_keep(stream: &mut InflateStream) {
     stream.total_in = 0;
     stream.total_out = 0;
     stream.state.total = 0;
 
-    stream.msg = core::ptr::null_mut();
-
-    let state = &mut stream.state;
+    let state = &mut *stream.state;
 
     if state.wrap != 0 {
         // to support ill-conceived Java test suite
@@ -2493,10 +1967,7 @@ pub fn reset_keep(stream: &mut InflateStream) -> ReturnCode {
 
     state.flags.update(Flags::IS_LAST_BLOCK, false);
     state.flags.update(Flags::HAVE_DICT, false);
-    state.flags.update(Flags::SANE, true);
     state.gzip_flags = -1;
-    state.dmax = 32768;
-    state.head = None;
     state.bit_reader = BitReader::new(&[]);
 
     state.next = 0;
@@ -2504,34 +1975,26 @@ pub fn reset_keep(stream: &mut InflateStream) -> ReturnCode {
     state.dist_table = Table::default();
 
     state.back = usize::MAX;
-
-    ReturnCode::Ok
 }
 
-pub fn codes_used(stream: &InflateStream) -> usize {
-    stream.state.next
-}
+/// # Safety
+///
+/// `next_in` must be valid for reading `avail_in` bytes, and `next_out` for writing `avail_out`
+/// bytes, which may be uninitialized.
+pub(crate) unsafe fn inflate(stream: &mut InflateStream, flush: InflateFlush) -> ReturnCode {
+    let state = &mut *stream.state;
 
-pub unsafe fn inflate(stream: &mut InflateStream, flush: InflateFlush) -> ReturnCode {
-    if stream.next_out.is_null() || (stream.next_in.is_null() && stream.avail_in != 0) {
-        return ReturnCode::StreamError;
-    }
+    // `Mode::Type` goes on to `Mode::TypeDo` without leaving, so no call starts in it, and zlib's
+    // check here for `Z_BLOCK` and `Z_TREES` has nothing to skip.
 
-    let state = &mut stream.state;
-
-    // skip check
-    if let Mode::Type = state.mode {
-        state.mode = Mode::TypeDo;
-    }
-
-    state.flush = flush;
-
+    // SAFETY: the caller guarantees `stream.next_in` is valid for reading `stream.avail_in`
+    // bytes. The reader uses them only during this call: the next call replaces the slice first.
     unsafe {
         state
             .bit_reader
             .update_slice(stream.next_in, stream.avail_in as usize)
     };
-    // Safety: `stream.next_out` is non-null and points to at least `stream.avail_out` bytes.
+    // SAFETY: the caller guarantees `stream.next_out` is valid for `stream.avail_out` bytes.
     state.writer = unsafe { Writer::new_uninit(stream.next_out.cast(), stream.avail_out as usize) };
 
     state.in_available = stream.avail_in as _;
@@ -2542,9 +2005,9 @@ pub unsafe fn inflate(stream: &mut InflateStream, flush: InflateFlush) -> Return
     let in_read = state.bit_reader.as_ptr() as usize - stream.next_in as usize;
     let out_written = state.out_available - (state.writer.capacity() - state.writer.len());
 
-    stream.total_in = stream.total_in.wrapping_add(in_read as z_size);
-    state.total = state.total.wrapping_add(out_written);
-    stream.total_out = state.total as _;
+    stream.total_in = stream.total_in.wrapping_add(in_read as u64);
+    state.total = state.total.wrapping_add(out_written as u64);
+    stream.total_out = state.total;
 
     stream.avail_in = state.bit_reader.bytes_remaining() as u32;
     stream.next_in = state.bit_reader.as_ptr() as *mut u8;
@@ -2552,39 +2015,18 @@ pub unsafe fn inflate(stream: &mut InflateStream, flush: InflateFlush) -> Return
     stream.avail_out = (state.writer.capacity() - state.writer.len()) as u32;
     stream.next_out = state.writer.next_out() as *mut u8;
 
-    let valid_mode = |mode| !matches!(mode, Mode::Bad | Mode::Mem | Mode::Sync);
-    let not_done = |mode| {
-        !matches!(
-            mode,
-            Mode::Check | Mode::Length | Mode::Bad | Mode::Mem | Mode::Sync
-        )
-    };
-
-    let must_update_window = state.window.size() != 0
-        || (out_written != 0
-            && valid_mode(state.mode)
-            && (not_done(state.mode) || !matches!(state.flush, InflateFlush::Finish)));
-
+    // The window is allocated with the state, so it is always updated, which zlib does only once
+    // it has one.
     let update_checksum = state.wrap & 4 != 0;
+    state.window.extend(
+        &state.writer.filled()[..out_written],
+        state.gzip_flags,
+        update_checksum,
+        &mut state.checksum,
+        &mut state.crc_fold,
+    );
 
-    if must_update_window {
-        state.window.extend(
-            &state.writer.filled()[..out_written],
-            state.gzip_flags,
-            update_checksum,
-            &mut state.checksum,
-            &mut state.crc_fold,
-        );
-    }
-
-    stream.adler = state.checksum as z_checksum;
-
-    if let Some(msg) = state.error_message {
-        assert!(msg.ends_with('\0'));
-        stream.msg = msg.as_ptr() as *mut u8 as *mut core::ffi::c_char;
-    }
-
-    stream.data_type = state.decoding_state();
+    stream.adler = state.checksum;
 
     if ((in_read == 0 && out_written == 0) || flush == InflateFlush::Finish)
         && err == ReturnCode::Ok
@@ -2595,173 +2037,7 @@ pub unsafe fn inflate(stream: &mut InflateStream, flush: InflateFlush) -> Return
     }
 }
 
-fn syncsearch(mut got: usize, buf: &[u8]) -> (usize, usize) {
-    let len = buf.len();
-    let mut next = 0;
-
-    while next < len && got < 4 {
-        if buf[next] == if got < 2 { 0 } else { 0xff } {
-            got += 1;
-        } else if buf[next] != 0 {
-            got = 0;
-        } else {
-            got = 4 - got;
-        }
-        next += 1;
-    }
-
-    (got, next)
-}
-
-pub fn sync(stream: &mut InflateStream) -> ReturnCode {
-    let state = &mut stream.state;
-
-    if stream.avail_in == 0 && state.bit_reader.bits_in_buffer() < 8 {
-        return ReturnCode::BufError;
-    }
-    /* if first time, start search in bit buffer */
-    if !matches!(state.mode, Mode::Sync) {
-        state.mode = Mode::Sync;
-
-        let (buf, len) = state.bit_reader.start_sync_search();
-
-        (state.have, _) = syncsearch(0, &buf[..len]);
-    }
-
-    // search available input
-    let slice = if stream.next_in.is_null() || stream.avail_in == 0 {
-        &[]
-    } else {
-        // SAFETY: user guarantees that pointer and length are valid.
-        unsafe { core::slice::from_raw_parts(stream.next_in, stream.avail_in as usize) }
-    };
-
-    let len;
-    (state.have, len) = syncsearch(state.have, slice);
-    // SAFETY: syncsearch() returns an index that is in-bounds of the slice.
-    stream.next_in = unsafe { stream.next_in.add(len) };
-    stream.avail_in -= len as u32;
-    stream.total_in = stream.total_in.wrapping_add(len as z_size);
-
-    /* return no joy or set up to restart inflate() on a new block */
-    if state.have != 4 {
-        return ReturnCode::DataError;
-    }
-
-    if state.gzip_flags == -1 {
-        state.wrap = 0; /* if no header yet, treat as raw */
-    } else {
-        state.wrap &= !4; /* no point in computing a check value now */
-    }
-
-    let flags = state.gzip_flags;
-    let total_in = stream.total_in;
-    let total_out = stream.total_out;
-
-    reset(stream);
-
-    stream.total_in = total_in;
-    stream.total_out = total_out;
-
-    stream.state.gzip_flags = flags;
-    stream.state.mode = Mode::Type;
-
-    ReturnCode::Ok
-}
-
-/*
-  Returns true if inflate is currently at the end of a block generated by
-  Z_SYNC_FLUSH or Z_FULL_FLUSH. This function is used by one PPP
-  implementation to provide an additional safety check. PPP uses
-  Z_SYNC_FLUSH but removes the length bytes of the resulting empty stored
-  block. When decompressing, PPP checks that at the end of input packet,
-  inflate is waiting for these length bytes.
-*/
-pub fn sync_point(stream: &mut InflateStream) -> bool {
-    matches!(stream.state.mode, Mode::Stored) && stream.state.bit_reader.bits_in_buffer() == 0
-}
-
-pub unsafe fn copy<'a>(
-    dest: &mut MaybeUninit<InflateStream<'a>>,
-    source: &InflateStream<'a>,
-) -> ReturnCode {
-    if source.next_out.is_null() || (source.next_in.is_null() && source.avail_in != 0) {
-        return ReturnCode::StreamError;
-    }
-
-    // Safety: source and dest are both mutable references, so guaranteed not to overlap.
-    // dest being a reference to maybe uninitialized memory makes a copy of 1 DeflateStream valid.
-    unsafe { core::ptr::copy_nonoverlapping(source, dest.as_mut_ptr(), 1) };
-
-    // Allocate space.
-    let allocs = InflateAllocOffsets::new();
-    debug_assert_eq!(allocs.total_size, source.state.total_allocation_size);
-
-    let Some(allocation_start) = source.alloc.allocate_slice_raw::<u8>(allocs.total_size) else {
-        return ReturnCode::MemError;
-    };
-
-    let address = allocation_start.as_ptr() as usize;
-    let align_offset = address.next_multiple_of(64) - address;
-    let buf = unsafe { allocation_start.as_ptr().add(align_offset) };
-
-    let window_allocation = unsafe { buf.add(allocs.window_pos) };
-    let window = unsafe {
-        source
-            .state
-            .window
-            .clone_to(window_allocation, (1 << MAX_WBITS) + 64)
-    };
-
-    let copy = unsafe { buf.add(allocs.state_pos).cast::<State>() };
-    unsafe { core::ptr::copy_nonoverlapping(source.state, copy, 1) };
-
-    let field_ptr = unsafe { core::ptr::addr_of_mut!((*copy).window) };
-    unsafe { core::ptr::write(field_ptr, window) };
-
-    let field_ptr = unsafe { core::ptr::addr_of_mut!((*copy).allocation_start) };
-    unsafe { core::ptr::write(field_ptr, allocation_start.as_ptr()) };
-
-    let field_ptr = unsafe { core::ptr::addr_of_mut!((*dest.as_mut_ptr()).state) };
-    unsafe { core::ptr::write(field_ptr as *mut *mut State, copy) };
-
-    ReturnCode::Ok
-}
-
-pub fn undermine(stream: &mut InflateStream, subvert: i32) -> ReturnCode {
-    stream.state.flags.update(Flags::SANE, (!subvert) != 0);
-
-    ReturnCode::Ok
-}
-
-/// Configures whether the checksum is calculated and checked.
-pub fn validate(stream: &mut InflateStream, check: bool) -> ReturnCode {
-    if check && stream.state.wrap != 0 {
-        stream.state.wrap |= 0b100;
-    } else {
-        stream.state.wrap &= !0b100;
-    }
-
-    ReturnCode::Ok
-}
-
-pub fn mark(stream: &InflateStream) -> c_long {
-    if stream.next_out.is_null() || (stream.next_in.is_null() && stream.avail_in != 0) {
-        return c_long::MIN;
-    }
-
-    let state = &stream.state;
-
-    let length = match state.mode {
-        Mode::CopyBlock => state.length,
-        Mode::Match => state.was - state.length,
-        _ => 0,
-    };
-
-    (((state.back as c_long) as c_ulong) << 16) as c_long + length as c_long
-}
-
-pub fn set_dictionary(stream: &mut InflateStream, dictionary: &[u8]) -> ReturnCode {
+pub(crate) fn set_dictionary(stream: &mut InflateStream, dictionary: &[u8]) -> ReturnCode {
     if stream.state.wrap != 0 && !matches!(stream.state.mode, Mode::Dict) {
         return ReturnCode::StreamError;
     }
@@ -2775,168 +2051,16 @@ pub fn set_dictionary(stream: &mut InflateStream, dictionary: &[u8]) -> ReturnCo
         }
     }
 
-    stream.state.window.extend(
+    let state = &mut *stream.state;
+    state.window.extend(
         dictionary,
-        stream.state.gzip_flags,
+        state.gzip_flags,
         false,
-        &mut stream.state.checksum,
-        &mut stream.state.crc_fold,
+        &mut state.checksum,
+        &mut state.crc_fold,
     );
 
     stream.state.flags.update(Flags::HAVE_DICT, true);
 
     ReturnCode::Ok
-}
-
-pub fn end(stream: &mut MaybeUninit<z_stream>) -> ReturnCode {
-    // SAFETY: The allocator part of the z_stream must be initialized
-    if (unsafe { *core::ptr::addr_of!((*stream.as_mut_ptr()).zalloc) }).is_none() {
-        return ReturnCode::StreamError;
-    }
-    if (unsafe { *core::ptr::addr_of!((*stream.as_mut_ptr()).zfree) }).is_none() {
-        return ReturnCode::StreamError;
-    }
-    // SAFETY: The state part of the z_stream must be initialized
-    if (unsafe { *core::ptr::addr_of!((*stream.as_mut_ptr()).state) }).is_null() {
-        return ReturnCode::StreamError;
-    }
-
-    // SAFETY: InflateStream and z_stream have the same layout
-    let alloc =
-        unsafe { *core::ptr::addr_of!((*(stream.as_mut_ptr() as *mut InflateStream)).alloc) };
-
-    let (allocation_start, total_allocation_size) = {
-        // SAFETY: The state field of the z_stream must be initialized and hence points to a valid state.
-        // We have checked that it is not null.
-        // InflateStream and z_stream have the same layout
-        let State {
-            allocation_start,
-            total_allocation_size,
-            window,
-            ..
-        } = unsafe {
-            &mut *core::ptr::addr_of_mut!((*(stream.as_mut_ptr() as *mut InflateStream)).state)
-        };
-
-        let mut empty_window = Window::empty();
-        core::mem::swap(&mut empty_window, window);
-
-        (*allocation_start, *total_allocation_size)
-    };
-
-    // SAFETY: We are passing a valid allocation on `alloc`, which is pointed
-    // to by the `state` of the `stream`.
-    unsafe { clear_stream_state(allocation_start, total_allocation_size, alloc, stream) };
-
-    ReturnCode::Ok
-}
-
-/// # Safety
-///
-/// The caller must guarantee:
-///
-/// * If `head` is `Some`:
-///     - If `head.extra` is not NULL, it must be writable for at least `head.extra_max` bytes
-///     - if `head.name` is not NULL, it must be writable for at least `head.name_max` bytes
-///     - if `head.comment` is not NULL, it must be writable for at least `head.comm_max` bytes
-pub unsafe fn get_header<'a>(
-    stream: &mut InflateStream<'a>,
-    head: Option<&'a mut gz_header>,
-) -> ReturnCode {
-    if (stream.state.wrap & 2) == 0 {
-        return ReturnCode::StreamError;
-    }
-
-    stream.state.head = head.map(|head| {
-        head.done = 0;
-        head
-    });
-    ReturnCode::Ok
-}
-
-/// # Safety
-///
-/// The `dictionary` must have enough space for the dictionary.
-pub unsafe fn get_dictionary(stream: &InflateStream<'_>, dictionary: *mut u8) -> usize {
-    let whave = stream.state.window.have();
-    let wnext = stream.state.window.next();
-
-    if !dictionary.is_null() {
-        unsafe {
-            core::ptr::copy_nonoverlapping(
-                stream.state.window.as_ptr().add(wnext),
-                dictionary,
-                whave - wnext,
-            );
-
-            core::ptr::copy_nonoverlapping(
-                stream.state.window.as_ptr(),
-                dictionary.add(whave).sub(wnext).cast(),
-                wnext,
-            );
-        }
-    }
-
-    stream.state.window.have()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn uncompress_buffer_overflow() {
-        let mut output = [0; 1 << 13];
-        let input = [
-            72, 137, 58, 0, 3, 39, 255, 255, 255, 255, 255, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14,
-            14, 14, 184, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 184, 14, 14,
-            14, 14, 14, 14, 14, 63, 14, 14, 14, 14, 14, 14, 14, 14, 184, 14, 14, 255, 14, 103, 14,
-            14, 14, 14, 14, 14, 61, 14, 255, 255, 63, 14, 14, 14, 14, 14, 14, 14, 14, 184, 14, 14,
-            255, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 6, 14, 14, 14, 14, 14, 14, 14, 14, 71,
-            4, 137, 106,
-        ];
-
-        let config = InflateConfig { window_bits: 15 };
-
-        let (_decompressed, err) = decompress_slice(&mut output, &input, config);
-        assert_eq!(err, ReturnCode::DataError);
-    }
-
-    #[test]
-    fn check_total_wraps() {
-        const ORIGINAL: &str = "The quick brown fox jumped over the lazy dog";
-
-        const COMPRESSED: [u8; 52] = [
-            0x78, 0x9c, 0x0b, 0xc9, 0x48, 0x55, 0x28, 0x2c, 0xcd, 0x4c, 0xce, 0x56, 0x48, 0x2a,
-            0xca, 0x2f, 0xcf, 0x53, 0x48, 0xcb, 0xaf, 0x50, 0xc8, 0x2a, 0xcd, 0x2d, 0x48, 0x4d,
-            0x51, 0xc8, 0x2f, 0x4b, 0x2d, 0x52, 0x28, 0xc9, 0x48, 0x55, 0xc8, 0x49, 0xac, 0xaa,
-            0x54, 0x48, 0xc9, 0x4f, 0x07, 0x00, 0x6b, 0x93, 0x10, 0x30,
-        ];
-
-        let mut stream = z_stream::default();
-        let err = init(&mut stream, InflateConfig { window_bits: 15 });
-        assert_eq!(err, ReturnCode::Ok);
-
-        let stream = unsafe { InflateStream::from_stream_mut(&mut stream) }.unwrap();
-        let start = usize::MAX - 10;
-        stream.state.total = start;
-
-        let mut output = [0u8; 64];
-        stream.next_in = COMPRESSED.as_ptr() as *mut u8;
-        stream.avail_in = COMPRESSED.len() as _;
-        stream.next_out = output.as_mut_ptr();
-        stream.avail_out = output.len() as _;
-
-        let err = unsafe { inflate(stream, InflateFlush::NoFlush) };
-        assert_eq!(err, ReturnCode::StreamEnd);
-
-        assert_eq!(stream.avail_out as usize, output.len() - ORIGINAL.len());
-        assert_eq!(&output[..ORIGINAL.len()], ORIGINAL.as_bytes());
-        assert_eq!(
-            stream.total_out,
-            start.wrapping_add(ORIGINAL.len()) as crate::c_api::z_size
-        );
-
-        end(unsafe { stream.as_partially_init().as_maybe_uninit() });
-    }
 }

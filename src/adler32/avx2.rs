@@ -1,16 +1,26 @@
+// Released under the zlib License.
+// Copyright, 2024, by Ameer Ghani.
+// Copyright, 2024, by Folkert.
+// Copyright, 2024, by Jonas Kruckenberg.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2024-2025, by Folkert de Vries.
+// Copyright, 2026, by Samuel Williams.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
 //! # Safety
 //!
 //! The functions in this module should only be executed on x86 machines with the AVX2 extension.
 use core::arch::x86_64::{
-    __m256i, _mm256_add_epi32, _mm256_castsi256_si128, _mm256_extracti128_si256, _mm256_madd_epi16,
-    _mm256_maddubs_epi16, _mm256_permutevar8x32_epi32, _mm256_sad_epu8, _mm256_slli_epi32,
-    _mm256_zextsi128_si256, _mm_add_epi32, _mm_cvtsi128_si32, _mm_cvtsi32_si128, _mm_shuffle_epi32,
-    _mm_unpackhi_epi64,
+    __m256i, _mm_add_epi32, _mm_cvtsi32_si128, _mm_cvtsi128_si32, _mm_shuffle_epi32,
+    _mm_unpackhi_epi64, _mm256_add_epi32, _mm256_castsi256_si128, _mm256_extracti128_si256,
+    _mm256_madd_epi16, _mm256_maddubs_epi16, _mm256_permutevar8x32_epi32, _mm256_sad_epu8,
+    _mm256_slli_epi32, _mm256_zextsi128_si256,
 };
 
 use crate::adler32::{
-    generic::{adler32_len_16, adler32_len_64},
     BASE, NMAX,
+    generic::{adler32_len_16, adler32_len_64},
 };
 
 const fn __m256i_literal(bytes: [u8; 32]) -> __m256i {
@@ -30,9 +40,15 @@ const DOT3V: __m256i = __m256i_literal([
 const ZERO: __m256i = __m256i_literal([0u8; 32]);
 
 /// 32 bit horizontal sum, adapted from Agner Fog's vector library.
+///
+/// # Safety
+///
+/// The CPU must support the `avx2` target feature.
 #[target_feature(enable = "avx2")]
 unsafe fn hsum256(x: __m256i) -> u32 {
     #[allow(unused_unsafe)] // because target features 1.1
+    // SAFETY: the intrinsics only operate on registers, and the caller guarantees the avx2 target
+    // feature.
     unsafe {
         let sum1 = _mm_add_epi32(_mm256_extracti128_si256(x, 1), _mm256_castsi256_si128(x));
         let sum2 = _mm_add_epi32(sum1, _mm_unpackhi_epi64(sum1, sum1));
@@ -41,6 +57,9 @@ unsafe fn hsum256(x: __m256i) -> u32 {
     }
 }
 
+/// # Safety
+///
+/// The CPU must support the `avx2` target feature.
 #[target_feature(enable = "avx2")]
 unsafe fn partial_hsum256(x: __m256i) -> u32 {
     const PERM_VEC: __m256i = __m256i_literal([
@@ -55,6 +74,8 @@ unsafe fn partial_hsum256(x: __m256i) -> u32 {
     ]);
 
     #[allow(unused_unsafe)] // because target features 1.1
+    // SAFETY: the intrinsics only operate on registers, and the caller guarantees the avx2 target
+    // feature.
     unsafe {
         let non_zero = _mm256_permutevar8x32_epi32(x, PERM_VEC);
         let non_zero_sse = _mm256_castsi256_si128(non_zero);
@@ -66,10 +87,14 @@ unsafe fn partial_hsum256(x: __m256i) -> u32 {
 
 pub fn adler32_avx2(adler: u32, src: &[u8]) -> u32 {
     assert!(crate::cpu_features::is_enabled_avx2_and_bmi2());
-    // SAFETY: the assertion above ensures this code is not executed unless the CPU has AVX2.
+    // SAFETY: the assertion above ensures this code is not executed unless the CPU has AVX2, BMI1
+    // and BMI2.
     unsafe { adler32_avx2_help(adler, src) }
 }
 
+/// # Safety
+///
+/// The CPU must support the `avx2`, `bmi1` and `bmi2` target features.
 #[target_feature(enable = "avx2")]
 #[target_feature(enable = "bmi2")]
 #[target_feature(enable = "bmi1")]
@@ -84,12 +109,13 @@ unsafe fn adler32_avx2_help(adler: u32, src: &[u8]) -> u32 {
     let mut adler1 = (adler >> 16) & 0xffff;
     let mut adler0 = adler & 0xffff;
 
+    // `align_to` leaves fewer than 32 bytes, a vector's alignment, before the first vector, so
+    // zlib-ng's case for 32 or more can't happen.
+    debug_assert!(before.len() < 32);
     let adler = if before.len() < 16 {
         adler32_len_16(adler0, before, adler1)
-    } else if before.len() < 32 {
-        adler32_len_64(adler0, before, adler1)
     } else {
-        adler
+        adler32_len_64(adler0, before, adler1)
     };
 
     adler1 = (adler >> 16) & 0xffff;
@@ -97,24 +123,30 @@ unsafe fn adler32_avx2_help(adler: u32, src: &[u8]) -> u32 {
 
     // use largest step possible (without causing overflow)
     for chunk in middle.chunks(NMAX as usize / 32) {
+        // SAFETY: the caller guarantees the avx2 target feature.
         (adler0, adler1) = unsafe { helper_32_bytes(adler0, adler1, chunk) };
     }
 
+    // Likewise fewer than 32 bytes are left after the last vector.
+    debug_assert!(after.len() < 32);
     if !after.is_empty() {
         if after.len() < 16 {
             return adler32_len_16(adler0, after, adler1);
-        } else if after.len() < 32 {
-            return adler32_len_64(adler0, after, adler1);
         } else {
-            unreachable!()
+            return adler32_len_64(adler0, after, adler1);
         }
     }
 
     adler0 | (adler1 << 16)
 }
 
+/// # Safety
+///
+/// The CPU must support the `avx2` target feature.
 #[target_feature(enable = "avx2")]
 unsafe fn helper_32_bytes(mut adler0: u32, mut adler1: u32, src: &[__m256i]) -> (u32, u32) {
+    // SAFETY: the intrinsics only operate on registers, and the caller guarantees the avx2 target
+    // feature.
     unsafe {
         let mut vs1 = _mm256_zextsi128_si256(_mm_cvtsi32_si128(adler0 as i32));
         let mut vs2 = _mm256_zextsi128_si256(_mm_cvtsi32_si128(adler1 as i32));
@@ -145,24 +177,38 @@ unsafe fn helper_32_bytes(mut adler0: u32, mut adler1: u32, src: &[__m256i]) -> 
 }
 
 #[cfg(test)]
-#[cfg(target_feature = "avx2")]
+mod literal_test {
+    #[test]
+    fn m256i_literal_keeps_the_bytes_in_order() {
+        let bytes: [u8; 32] = core::array::from_fn(|i| (i as u8).wrapping_mul(37));
+        // SAFETY: `__m256i` is 32 bytes, and every bit pattern is a valid `[u8; 32]`.
+        let back: [u8; 32] = unsafe { core::mem::transmute(super::__m256i_literal(bytes)) };
+        assert_eq!(back, bytes);
+    }
+}
+
+#[cfg(test)]
 mod test {
     use super::*;
 
     #[test]
     fn empty_input() {
-        let avx2 = adler32_avx2(0, &[]);
-        let rust = crate::adler32::generic::adler32_rust(0, &[]);
+        crate::cpu_features::is_enabled_avx2_and_bmi2().then(|| {
+            let avx2 = adler32_avx2(0, &[]);
+            let rust = crate::adler32::generic::adler32_rust(0, &[]);
 
-        assert_eq!(rust, avx2);
+            assert_eq!(rust, avx2);
+        });
     }
 
     quickcheck::quickcheck! {
         fn adler32_avx2_is_adler32_rust(v: Vec<u8>, start: u32) -> bool {
-            let avx2 = adler32_avx2(start, &v);
-            let rust = crate::adler32::generic::adler32_rust(start, &v);
+            !crate::cpu_features::is_enabled_avx2_and_bmi2() || {
+                let avx2 = adler32_avx2(start, &v);
+                let rust = crate::adler32::generic::adler32_rust(start, &v);
 
-            rust == avx2
+                rust == avx2
+            }
         }
     }
 
@@ -179,25 +225,29 @@ mod test {
 
     #[test]
     fn start_alignment() {
-        // SIMD algorithm is sensitive to alignment;
-        for i in 0..16 {
-            for start in [crate::ADLER32_INITIAL_VALUE as u32, 42] {
-                let avx2 = adler32_avx2(start, &INPUT[i..]);
-                let rust = crate::adler32::generic::adler32_rust(start, &INPUT[i..]);
+        crate::cpu_features::is_enabled_avx2_and_bmi2().then(|| {
+            // SIMD algorithm is sensitive to alignment;
+            for i in 0..16 {
+                for start in [crate::ADLER32_INITIAL_VALUE as u32, 42] {
+                    let avx2 = adler32_avx2(start, &INPUT[i..]);
+                    let rust = crate::adler32::generic::adler32_rust(start, &INPUT[i..]);
 
-                assert_eq!(avx2, rust, "offset = {i}, start = {start}");
+                    assert_eq!(avx2, rust, "offset = {i}, start = {start}");
+                }
             }
-        }
+        });
     }
 
     #[test]
     #[cfg_attr(miri, ignore)]
     fn large_input() {
-        const DEFAULT: &[u8] = include_bytes!("../deflate/test-data/paper-100k.pdf");
+        crate::cpu_features::is_enabled_avx2_and_bmi2().then(|| {
+            const DEFAULT: &[u8] = include_bytes!("../deflate/test-data/paper-100k.pdf");
 
-        let avx2 = adler32_avx2(42, DEFAULT);
-        let rust = crate::adler32::generic::adler32_rust(42, DEFAULT);
+            let avx2 = adler32_avx2(42, DEFAULT);
+            let rust = crate::adler32::generic::adler32_rust(42, DEFAULT);
 
-        assert_eq!(avx2, rust);
+            assert_eq!(avx2, rust);
+        });
     }
 }

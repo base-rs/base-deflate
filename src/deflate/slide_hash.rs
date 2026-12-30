@@ -1,3 +1,14 @@
+// Released under the zlib License.
+// Copyright, 2024, by Ameer Ghani.
+// Copyright, 2024, by Folkert.
+// Copyright, 2024, by Jonas Kruckenberg.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2024-2025, by Folkert de Vries.
+// Copyright, 2026, by Aelin Reidel.
+// Copyright, 2026, by Samuel Williams.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
 pub fn slide_hash(state: &mut crate::deflate::State) {
     let wsize = state.w_size as u16;
 
@@ -11,7 +22,7 @@ pub fn slide_hash(state: &mut crate::deflate::State) {
 fn slide_hash_chain(table: &mut [u16], wsize: u16) {
     #[cfg(target_arch = "x86_64")]
     if crate::cpu_features::is_enabled_avx2_and_bmi2() {
-        // SAFETY: the avx2 and bmi2 target feature are enabled.
+        // SAFETY: `is_enabled_avx2_and_bmi2()` checked the avx2, bmi1 and bmi2 target features.
         return unsafe { avx2::slide_hash_chain(table, wsize) };
     }
 
@@ -47,7 +58,7 @@ mod rust {
 mod avx2 {
     /// # Safety
     ///
-    /// Behavior is undefined if the `avx2` target feature is not enabled
+    /// Behavior is undefined if the `avx2`, `bmi1` and `bmi2` target features are not enabled
     #[target_feature(enable = "avx2")]
     #[target_feature(enable = "bmi2")]
     #[target_feature(enable = "bmi1")]
@@ -76,6 +87,23 @@ mod wasm {
 
 #[cfg(test)]
 mod tests {
+    /// Each implementation the CPU runs, through the dispatch, against the generic one.
+    #[test]
+    fn every_level_matches_generic() {
+        let table: Vec<u16> = (0..1024u32)
+            .map(|index| (index * 7919 % 65536) as u16)
+            .collect();
+        crate::cpu_features::test::for_each_level(|| {
+            for wsize in [0, 1, 256, 4096, 32768, u16::MAX] {
+                let mut a = table.clone();
+                let mut b = table.clone();
+                super::slide_hash_chain(&mut a, wsize);
+                super::rust::slide_hash_chain(&mut b, wsize);
+                assert_eq!(a, b, "{wsize}");
+            }
+        });
+    }
+
     use super::*;
 
     const WSIZE: u16 = 32768;
@@ -104,13 +132,14 @@ mod tests {
     #[test]
     #[cfg(target_arch = "x86_64")]
     fn test_slide_hash_avx2() {
-        if crate::cpu_features::is_enabled_avx2_and_bmi2() {
+        crate::cpu_features::is_enabled_avx2_and_bmi2().then(|| {
             let mut input = INPUT;
 
+            // SAFETY: `is_enabled_avx2_and_bmi2()` checked the target features at run time.
             unsafe { avx2::slide_hash_chain(&mut input, WSIZE) };
 
             assert_eq!(input, OUTPUT);
-        }
+        });
     }
 
     #[test]
@@ -119,6 +148,7 @@ mod tests {
         if crate::cpu_features::is_enabled_simd128() {
             let mut input = INPUT;
 
+            // SAFETY: `is_enabled_simd128()` checked the target feature.
             unsafe { wasm::slide_hash_chain(&mut input, WSIZE) };
 
             assert_eq!(input, OUTPUT);

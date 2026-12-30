@@ -1,3 +1,10 @@
+// Released under the zlib License.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2026, by Aelin Reidel.
+// Copyright, 2026, by Samuel Williams.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
 //! # Safety
 //!
 //! The functions in this module should only be executed on loongarch machines with the LSX
@@ -9,10 +16,12 @@ use core::arch::loongarch64::{
 };
 
 use crate::adler32::{
-    generic::{adler32_len_1, adler32_len_16},
     BASE, NMAX,
+    generic::{adler32_len_1, adler32_len_16},
 };
 
+// SAFETY: `[m128i; 16]` is 64 `u32` lanes, the size of `[u32; 64]`, and every bit pattern is
+// valid for it.
 const TAPS: [m128i; 16] = unsafe {
     core::mem::transmute::<[u32; 64], [m128i; 16]>([
         64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48, 47, 46, 45, 44, 43, 42,
@@ -27,6 +36,9 @@ pub fn adler32_lsx(adler: u32, src: &[u8]) -> u32 {
     unsafe { adler32_lsx_internal(adler, src) }
 }
 
+/// # Safety
+///
+/// The CPU must support the `lsx` target feature.
 #[target_feature(enable = "lsx")]
 unsafe fn adler32_lsx_internal(mut adler: u32, buf: &[u8]) -> u32 {
     /* split Adler-32 into component sums */
@@ -52,6 +64,7 @@ unsafe fn adler32_lsx_internal(mut adler: u32, buf: &[u8]) -> u32 {
     let mut pair = (adler, sum2);
 
     const _: () = assert!(core::mem::align_of::<m128i>() == 16);
+    // SAFETY: every bit pattern of an `m128i` is valid, so its bytes can be read as one.
     let (before, middle, after) = unsafe { buf.align_to::<m128i>() };
 
     pair = handle_tail(pair, before);
@@ -63,6 +76,7 @@ unsafe fn adler32_lsx_internal(mut adler: u32, buf: &[u8]) -> u32 {
     pair.1 %= BASE;
 
     for chunk in middle.chunks(NMAX as usize / core::mem::size_of::<m128i>()) {
+        // SAFETY: the caller guarantees the lsx target feature.
         pair = unsafe { accum32(pair, chunk) };
         pair.0 %= BASE;
         pair.1 %= BASE;
@@ -87,6 +101,9 @@ fn handle_tail(mut pair: (u32, u32), buf: &[u8]) -> (u32, u32) {
     pair
 }
 
+/// # Safety
+///
+/// The CPU must support the `lsx` target feature.
 #[target_feature(enable = "lsx")]
 unsafe fn accum32(s: (u32, u32), buf: &[m128i]) -> (u32, u32) {
     let mut adacc = lsx_vldi::<0>();
@@ -113,8 +130,11 @@ unsafe fn accum32(s: (u32, u32), buf: &[m128i]) -> (u32, u32) {
     for chunk in &mut it {
         // SAFETY: the chunks_exact iterator ensures chunk always references a 16x4 block within buf.
         let d0 = unsafe { lsx_vld::<0>(chunk.as_ptr() as *const i8) };
+        // SAFETY: as above, at offset 16.
         let d1 = unsafe { lsx_vld::<16>(chunk.as_ptr() as *const i8) };
+        // SAFETY: as above, at offset 32.
         let d2 = unsafe { lsx_vld::<32>(chunk.as_ptr() as *const i8) };
+        // SAFETY: as above, at offset 48.
         let d3 = unsafe { lsx_vld::<48>(chunk.as_ptr() as *const i8) };
 
         // Unfortunately it doesn't look like there's a direct sum 8 bit to 32

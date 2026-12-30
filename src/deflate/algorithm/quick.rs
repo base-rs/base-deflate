@@ -1,16 +1,26 @@
+// Released under the zlib License.
+// Copyright, 2024, by Folkert.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2024-2025, by Brian Pane.
+// Copyright, 2024-2026, by Folkert de Vries.
+// Copyright, 2026, by Aadharsh Pannirselvam.
+// Copyright, 2026, by Samuel Williams.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
 #![forbid(unsafe_code)]
 
 use crate::deflate::hash_calc::StandardHashCalc;
 use crate::{
-    deflate::{
-        fill_window, flush_pending, BlockState, BlockType, DeflateStream, State, StaticTreeDesc,
-        MIN_LOOKAHEAD, STD_MAX_MATCH, STD_MIN_MATCH, WANT_MIN_MATCH,
-    },
     DeflateFlush,
+    deflate::{
+        BlockState, BlockType, DeflateStream, Ending, MIN_LOOKAHEAD, STD_MAX_MATCH, STD_MIN_MATCH,
+        State, StaticTreeDesc, WANT_MIN_MATCH, fill_window, flush_pending,
+    },
 };
 
-pub fn deflate_quick(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockState {
-    let mut state = &mut stream.state;
+pub fn deflate_quick<const B: u32>(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockState {
+    let mut state = &mut *stream.state;
 
     macro_rules! quick_end_block {
         ($last:expr) => {
@@ -23,7 +33,7 @@ pub fn deflate_quick(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockSt
                 flush_pending(stream);
                 #[allow(unused_assignments)]
                 {
-                    state = &mut stream.state;
+                    state = &mut *stream.state;
                 }
                 if stream.avail_out == 0 {
                     return match $last {
@@ -56,34 +66,31 @@ pub fn deflate_quick(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockSt
         quick_start_block!(last);
     }
 
-    loop {
+    let ending = loop {
         if state.bit_writer.pending.pending + State::BIT_BUF_SIZE.div_ceil(8) as usize
             >= state.pending_buf_size()
         {
             flush_pending(stream);
-            state = &mut stream.state;
+            state = &mut *stream.state;
             if stream.avail_out == 0 {
-                return if last
-                    && stream.avail_in == 0
-                    && state.bit_writer.bits_valid == 0
-                    && state.block_open == 0
-                {
-                    BlockState::FinishStarted
-                } else {
-                    BlockState::NeedMore
-                };
+                // zlib-ng returns `finish_started` here for the last block once it is closed, but
+                // with `Finish` the block opened above stays open until the loop ends.
+                debug_assert!(!last || state.block_open != 0);
+                return BlockState::NeedMore;
             }
         }
 
         if state.lookahead < MIN_LOOKAHEAD {
-            fill_window(stream);
-            state = &mut stream.state;
+            fill_window::<B>(stream);
+            state = &mut *stream.state;
 
-            if state.lookahead < MIN_LOOKAHEAD && matches!(flush, DeflateFlush::NoFlush) {
-                return BlockState::NeedMore;
-            }
-            if state.lookahead == 0 {
-                break;
+            if state.lookahead < MIN_LOOKAHEAD {
+                let Some(ending) = flush.ending() else {
+                    return BlockState::NeedMore;
+                };
+                if state.lookahead == 0 {
+                    break ending;
+                }
             }
 
             if state.block_open == 0 {
@@ -104,7 +111,8 @@ pub fn deflate_quick(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockSt
                 let str_start = &state.window.filled()[state.strstart..];
                 first_four_bytes!(str_start, 0)
             };
-            let hash_head = StandardHashCalc::quick_insert_value(state, state.strstart, str_val);
+            let hash_head =
+                StandardHashCalc::quick_insert_value::<B>(state, state.strstart, str_val);
             let dist = state.strstart as isize - hash_head as isize;
 
             if dist <= state.max_dist() as isize && dist > 0 {
@@ -116,24 +124,26 @@ pub fn deflate_quick(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockSt
                         &match_start[2..],
                     ) + 2;
 
-                    if match_len >= WANT_MIN_MATCH {
-                        match_len = Ord::min(match_len, state.lookahead);
-                        match_len = Ord::min(match_len, STD_MAX_MATCH);
+                    // The first four bytes are equal, so the comparison from the third finds at
+                    // least two, and the match is at least `WANT_MIN_MATCH` long, which zlib-ng
+                    // checks again.
+                    debug_assert!(match_len >= WANT_MIN_MATCH);
+                    match_len = Ord::min(match_len, state.lookahead);
+                    match_len = Ord::min(match_len, STD_MAX_MATCH);
 
-                        // TODO do this with a debug_assert?
-                        // check_match(s, state.strstart, hash_head, match_len);
+                    // TODO do this with a debug_assert?
+                    // check_match(s, state.strstart, hash_head, match_len);
 
-                        // The `dist` value is a distance within the window,
-                        // and MAX_WBITS == 15 (32k), hence a u16 can always represent this value.
-                        let dist = u16::try_from(dist).unwrap();
+                    // The `dist` value is a distance within the window,
+                    // and MAX_WBITS == 15 (32k), hence a u16 can always represent this value.
+                    let dist = u16::try_from(dist).unwrap();
 
-                        state
-                            .bit_writer
-                            .emit_dist_static((match_len - STD_MIN_MATCH) as u8, dist);
-                        state.lookahead -= match_len;
-                        state.strstart += match_len;
-                        continue;
-                    }
+                    state
+                        .bit_writer
+                        .emit_dist_static((match_len - STD_MIN_MATCH) as u8, dist);
+                    state.lookahead -= match_len;
+                    state.strstart += match_len;
+                    continue;
                 }
             }
             str_val as u8
@@ -143,15 +153,14 @@ pub fn deflate_quick(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockSt
         state.bit_writer.emit_lit(StaticTreeDesc::L.static_tree, lc);
         state.strstart += 1;
         state.lookahead -= 1;
-    }
+    };
 
     state.insert = Ord::min(state.strstart, STD_MIN_MATCH - 1);
 
     quick_end_block!(last);
 
-    if last {
-        BlockState::FinishDone
-    } else {
-        BlockState::BlockDone
+    match ending {
+        Ending::Finish => BlockState::FinishDone,
+        Ending::Block(kind) => BlockState::BlockDone(kind),
     }
 }

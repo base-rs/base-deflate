@@ -1,8 +1,21 @@
+// Released under the zlib License.
+// Copyright, 2024, by Ameer Ghani.
+// Copyright, 2024, by Folkert.
+// Copyright, 2024, by Jonas Kruckenberg.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2024, by bjorn3.
+// Copyright, 2024-2026, by Folkert de Vries.
+// Copyright, 2026, by Koi.
+// Copyright, 2026, by Samuel Williams.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
 use crate::{
-    deflate::{
-        flush_pending, read_buf_window, zng_tr_stored_block, BlockState, DeflateStream, MAX_STORED,
-    },
     DeflateFlush,
+    deflate::{
+        BlockState, DeflateStream, Ending, MAX_STORED, flush_pending, read_buf_window,
+        zng_tr_stored_block,
+    },
 };
 
 pub fn deflate_stored(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockState {
@@ -61,7 +74,7 @@ pub fn deflate_stored(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockS
         // Make a dummy stored block in pending to get the header bytes,
         // including any pending bits. This also updates the debugging counts.
         last = flush == DeflateFlush::Finish && len == left + stream.avail_in as usize;
-        zng_tr_stored_block(stream.state, 0..0, last);
+        zng_tr_stored_block(&mut stream.state, 0..0, last);
 
         /* Replace the lengths in the dummy stored block with len. */
         stream.state.bit_writer.pending.rewind(4);
@@ -84,11 +97,14 @@ pub fn deflate_stored(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockS
         stream.state.bit_writer.sent_bits_add(len << 3);
 
         if left > 0 {
+            let left = Ord::min(left, len);
+            let src = &stream.state.window.filled()[stream.state.block_start as usize..];
             // SAFETY: `len` is effectively `min(stream.avail_in, stream.avail_out)`, so any reads
             // of `len` won't go out of bounds on `next_out`. `left` is calculated from indices of
             // the window, so `left` reads of the window won't go out of bounds.
-            let left = Ord::min(left, len);
-            let src = &stream.state.window.filled()[stream.state.block_start as usize..];
+            // (`deflate` starts the algorithm with an empty pending buffer, so `flush_pending`
+            // above wrote only the header, and `next_out` still has room for `len` bytes. It
+            // points into the caller's output, which does not overlap the window.)
             unsafe { core::ptr::copy_nonoverlapping(src.as_ptr(), stream.next_out, left) };
 
             stream.next_out = stream.next_out.wrapping_add(left);
@@ -116,15 +132,15 @@ pub fn deflate_stored(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockS
     used -= stream.avail_in; /* number of input bytes directly copied */
 
     if used > 0 {
-        let state = &mut stream.state;
+        let state = &mut *stream.state;
         // If any input was used, then no unused input remains in the window, therefore s->block_start == s->strstart.
         if used as usize >= state.w_size {
             /* supplant the previous history */
             state.matches = 2; /* clear hash */
 
+            let src = stream.next_in.wrapping_sub(state.w_size);
             // SAFETY: we've advanced the next_in pointer at minimum w_size bytes
             // read_buf_direct_copy(), so we are able to backtrack that number of bytes.
-            let src = stream.next_in.wrapping_sub(state.w_size);
             unsafe { state.window.copy_and_initialize(0..state.w_size, src) };
 
             state.strstart = state.w_size;
@@ -149,10 +165,10 @@ pub fn deflate_stored(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockS
                 state.insert = Ord::min(state.insert, state.strstart);
             }
 
-            // SAFETY: we've advanced the next_in pointer at least `used` bytes
-            // read_buf_direct_copy(), so we are able to backtrack that number of bytes.
             let src = stream.next_in.wrapping_sub(used as usize);
             let dst = state.strstart..state.strstart + used as usize;
+            // SAFETY: we've advanced the next_in pointer at least `used` bytes
+            // read_buf_direct_copy(), so we are able to backtrack that number of bytes.
             unsafe { state.window.copy_and_initialize(dst, src) };
 
             state.strstart += used as usize;
@@ -168,19 +184,18 @@ pub fn deflate_stored(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockS
     }
 
     // If flushing and all input has been consumed, then done.
-    if flush != DeflateFlush::NoFlush
-        && flush != DeflateFlush::Finish
+    if let Some(Ending::Block(kind)) = flush.ending()
         && stream.avail_in == 0
         && stream.state.strstart as isize == stream.state.block_start
     {
-        return BlockState::BlockDone;
+        return BlockState::BlockDone(kind);
     }
 
     // Fill the window with any remaining input
     let mut have = stream.state.window_size - stream.state.strstart;
     if stream.avail_in as usize > have && stream.state.block_start >= stream.state.w_size as isize {
         // slide the window down
-        let state = &mut stream.state;
+        let state = &mut *stream.state;
         state.block_start -= state.w_size as isize;
         state.strstart -= state.w_size;
 
@@ -206,7 +221,7 @@ pub fn deflate_stored(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockS
     if have > 0 {
         read_buf_window(stream, stream.state.strstart, have);
 
-        let state = &mut stream.state;
+        let state = &mut *stream.state;
         state.strstart += have;
         state.insert += Ord::min(have, state.w_size - state.insert);
     }
@@ -217,7 +232,7 @@ pub fn deflate_stored(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockS
     // room for the remaining input as a stored block in the pending buffer.
 
     // number of header bytes
-    let state = &mut stream.state;
+    let state = &mut *stream.state;
     let have = ((state.bit_writer.bits_valid + 42) >> 3) as usize;
 
     // maximum stored block length that will fit in pending:
@@ -251,12 +266,10 @@ pub fn deflate_stored(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockS
 }
 
 fn read_buf_direct_copy(stream: &mut DeflateStream, size: usize) -> usize {
+    // `deflate_stored` copies only when there is some input, so `len` is never 0, the case zlib
+    // returns early for.
     let len = Ord::min(stream.avail_in as usize, size);
     let output = stream.next_out;
-
-    if len == 0 {
-        return 0;
-    }
 
     stream.avail_in -= len as u32;
 
@@ -265,24 +278,29 @@ fn read_buf_direct_copy(stream: &mut DeflateStream, size: usize) -> usize {
     if stream.state.wrap == 2 {
         // we likely cannot fuse the crc32 and the copy here because the input can be changed by
         // a concurrent thread. Therefore it cannot be converted into a slice!
+        // SAFETY: see above; the input and the output are distinct slices of the caller.
         unsafe { core::ptr::copy_nonoverlapping(stream.next_in, output, len) }
 
+        // SAFETY: the copy above initialized these `len` bytes of the output.
         let data = unsafe { core::slice::from_raw_parts(output, len) };
         stream.state.crc_fold.fold(data, 0);
     } else if stream.state.wrap == 1 {
         // we cannot fuse the adler and the copy in our case, because adler32 takes a slice.
         // Another process is allowed to concurrently modify stream.next_in, so we cannot turn it
         // into a rust slice (violates its safety requirements)
+        // SAFETY: see above; the input and the output are distinct slices of the caller.
         unsafe { core::ptr::copy_nonoverlapping(stream.next_in, output, len) }
 
+        // SAFETY: the copy above initialized these `len` bytes of the output.
         let data = unsafe { core::slice::from_raw_parts(output, len) };
-        stream.adler = crate::adler32::adler32(stream.adler as u32, data) as _;
+        stream.adler = crate::adler32::adler32(stream.adler, data);
     } else {
+        // SAFETY: see above; the input and the output are distinct slices of the caller.
         unsafe { core::ptr::copy_nonoverlapping(stream.next_in, output, len) }
     }
 
     stream.next_in = stream.next_in.wrapping_add(len);
-    stream.total_in = stream.total_in.wrapping_add(len as crate::c_api::z_size);
+    stream.total_in = stream.total_in.wrapping_add(len as u64);
 
     stream.next_out = stream.next_out.wrapping_add(len as _);
     stream.avail_out = stream.avail_out.wrapping_sub(len as _);

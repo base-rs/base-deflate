@@ -1,3 +1,18 @@
+// Released under the zlib License.
+// Copyright, 2024, by Ameer Ghani.
+// Copyright, 2024, by Bram Tweedegolf.
+// Copyright, 2024, by Folkert.
+// Copyright, 2024, by Marc Schoolderman.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2024-2026, by Folkert de Vries.
+// Copyright, 2026, by Aelin Reidel.
+// Copyright, 2026, by Alexander Kjäll.
+// Copyright, 2026, by Brian Pane.
+// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026, by Shenxiu Liu.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
 //! # Safety
 //!
 //! The functions in this module should only be executed on aarch64 machines with the Neon
@@ -5,17 +20,19 @@
 #[cfg(target_endian = "big")]
 use core::arch::aarch64::vextq_u8;
 use core::arch::aarch64::{
-    uint16x8_t, uint16x8x2_t, uint16x8x4_t, uint8x16_t, vaddq_u32, vaddw_high_u8, vaddw_u8,
-    vdupq_n_u16, vdupq_n_u32, vget_high_u32, vget_lane_u32, vget_low_u16, vget_low_u32,
-    vget_low_u8, vld1q_u8_x4, vmlal_high_u16, vmlal_u16, vpadalq_u16, vpadalq_u8, vpadd_u32,
+    uint8x16_t, uint16x8_t, uint16x8x2_t, uint16x8x4_t, vaddq_u32, vaddw_high_u8, vaddw_u8,
+    vdupq_n_u16, vdupq_n_u32, vget_high_u32, vget_lane_u32, vget_low_u8, vget_low_u16,
+    vget_low_u32, vld1q_u8_x4, vmlal_high_u16, vmlal_u16, vpadalq_u8, vpadalq_u16, vpadd_u32,
     vpaddlq_u8, vsetq_lane_u32, vshlq_n_u32,
 };
 
 use crate::adler32::{
-    generic::{adler32_len_1, adler32_len_16},
     BASE, NMAX,
+    generic::{adler32_len_1, adler32_len_16},
 };
 
+// SAFETY: `[uint16x8x4_t; 2]` is 64 `u16` lanes, the size of `[u16; 64]`, and every bit pattern
+// is valid for it.
 const TAPS: [uint16x8x4_t; 2] = unsafe {
     core::mem::transmute::<[u16; 64], [uint16x8x4_t; 2]>([
         64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48, 47, 46, 45, 44, 43, 42,
@@ -31,6 +48,9 @@ pub fn adler32_neon(adler: u32, buf: &[u8]) -> u32 {
     unsafe { adler32_neon_internal(adler, buf) }
 }
 
+/// # Safety
+///
+/// The CPU must support the `neon` target feature.
 #[target_feature(enable = "neon")]
 unsafe fn adler32_neon_internal(mut adler: u32, buf: &[u8]) -> u32 {
     /* split Adler-32 into component sums */
@@ -60,6 +80,7 @@ unsafe fn adler32_neon_internal(mut adler: u32, buf: &[u8]) -> u32 {
     // SIMD operation. Aligned loads are still faster on ARM, even
     // though there's no explicit aligned load instruction
     const _: () = assert!(core::mem::align_of::<uint8x16_t>() == 16);
+    // SAFETY: every bit pattern of a `uint8x16_t` is valid, so its bytes can be read as one.
     let (before, middle, after) = unsafe { buf.align_to::<uint8x16_t>() };
 
     pair = handle_tail(pair, before);
@@ -71,6 +92,7 @@ unsafe fn adler32_neon_internal(mut adler: u32, buf: &[u8]) -> u32 {
     pair.1 %= BASE;
 
     for chunk in middle.chunks(NMAX as usize / core::mem::size_of::<uint8x16_t>()) {
+        // SAFETY: the caller guarantees the neon target feature.
         pair = unsafe { accum32(pair, chunk) };
         pair.0 %= BASE;
         pair.1 %= BASE;
@@ -95,9 +117,14 @@ fn handle_tail(mut pair: (u32, u32), buf: &[u8]) -> (u32, u32) {
     pair
 }
 
+/// # Safety
+///
+/// The CPU must support the `neon` target feature.
 #[target_feature(enable = "neon")]
 unsafe fn accum32(s: (u32, u32), buf: &[uint8x16_t]) -> (u32, u32) {
     // No target features 1.1 yet...
+    // SAFETY: the loads read whole chunks of `buf` (see below), and the caller guarantees the
+    // neon target feature.
     unsafe {
         let mut adacc = vdupq_n_u32(0);
         let mut s2acc = vdupq_n_u32(0);
@@ -120,6 +147,9 @@ unsafe fn accum32(s: (u32, u32), buf: &[uint8x16_t]) -> (u32, u32) {
 
         let mut it = buf.chunks_exact(4);
 
+        /// # Safety
+        ///
+        /// The CPU must support the `neon` target feature.
         #[target_feature(enable = "neon")]
         #[inline]
         unsafe fn swap_64bit_lanes_when_be(v: uint8x16_t) -> uint8x16_t {

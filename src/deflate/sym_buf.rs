@@ -1,3 +1,13 @@
+// Released under the zlib License.
+// Copyright, 2024, by Folkert.
+// Copyright, 2024, by Jonas Kruckenberg.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2024-2026, by Folkert de Vries.
+// Copyright, 2026, by Mike Hommey.
+// Copyright, 2026, by Samuel Williams.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
 // taken from https://docs.rs/tokio/latest/src/tokio/io/read_buf.rs.html#23-27
 // based on https://rust-lang.github.io/rfcs/2930-read-buf.html
 
@@ -11,12 +21,12 @@ pub(crate) struct SymBuf<'a> {
 impl<'a> SymBuf<'a> {
     #[inline]
     pub fn iter(&self) -> impl Iterator<Item = (u16, u8)> + '_ {
-        self.buf.as_slice()[..self.filled]
-            .chunks_exact(3)
-            .map(|chunk| match *chunk {
-                [dist_low, dist_high, lc] => (u16::from_le_bytes([dist_low, dist_high]), lc),
-                _ => unreachable!("chunks are exactly 3 elements wide"),
-            })
+        // Symbols are 3 bytes each, so `filled` is a multiple of 3.
+        let (symbols, rest) = self.buf.as_slice()[..self.filled].as_chunks::<3>();
+        debug_assert!(rest.is_empty());
+        symbols
+            .iter()
+            .map(|&[dist_low, dist_high, lc]| (u16::from_le_bytes([dist_low, dist_high]), lc))
     }
 
     #[inline]
@@ -66,18 +76,16 @@ impl<'a> SymBuf<'a> {
         self.filled += 3;
     }
 
+    /// # Safety
+    ///
+    /// `ptr` and `lit_bufsize` must satisfy the requirements of
+    /// [`core::slice::from_raw_parts_mut`] for `'a`.
     pub(crate) unsafe fn from_raw_parts(ptr: *mut [u8; 3], lit_bufsize: usize) -> Self {
         Self {
+            // SAFETY: the caller guarantees the requirements for `lit_bufsize` values of
+            // `[u8; 3]`, which are `3 * lit_bufsize` bytes.
             buf: unsafe { WeakSliceMut::from_raw_parts_mut(ptr.cast(), 3 * lit_bufsize) },
             filled: 0,
-        }
-    }
-
-    pub(crate) unsafe fn clone_to(&self, ptr: *mut u8) -> Self {
-        unsafe { ptr.copy_from_nonoverlapping(self.buf.as_ptr(), self.buf.len()) };
-        Self {
-            buf: unsafe { WeakSliceMut::from_raw_parts_mut(ptr, self.buf.len()) },
-            filled: self.filled,
         }
     }
 }

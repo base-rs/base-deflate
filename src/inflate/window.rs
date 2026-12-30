@@ -1,3 +1,15 @@
+// Released under the zlib License.
+// Copyright, 2024, by Folkert.
+// Copyright, 2024, by Jonas Kruckenberg.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2024-2026, by Folkert de Vries.
+// Copyright, 2025, by Fabian Grünbichler.
+// Copyright, 2026, by Anuraag Agrawal.
+// Copyright, 2026, by Brian Pane.
+// Copyright, 2026, by Samuel Williams.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
 use crate::{
     adler32::{adler32, adler32_fold_copy},
     crc32::Crc32Fold,
@@ -20,23 +32,20 @@ pub struct Window<'a> {
 }
 
 impl<'a> Window<'a> {
+    #[cfg(test)]
     pub fn into_raw_parts(self) -> (*mut u8, usize) {
         self.buf.into_raw_parts()
     }
 
-    pub unsafe fn from_raw_parts(ptr: *mut u8, len: usize) -> Self {
-        Self {
-            buf: unsafe { WeakSliceMut::from_raw_parts_mut(ptr, len) },
-            size: len,
-            have: 0,
-            next: 0,
-        }
-    }
-
+    /// # Safety
+    ///
+    /// `ptr` and `len` must satisfy the requirements of [`core::slice::from_raw_parts_mut`] for
+    /// `'a`, and `len` must be at least `size + Self::padding()`.
     pub(crate) unsafe fn from_padded_raw_parts(ptr: *mut u8, len: usize, size: usize) -> Self {
         debug_assert!(size + Self::padding() <= len);
 
         Self {
+            // SAFETY: the caller guarantees the requirements.
             buf: unsafe { WeakSliceMut::from_raw_parts_mut(ptr, len) },
             size,
             have: 0,
@@ -44,33 +53,18 @@ impl<'a> Window<'a> {
         }
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.buf.is_empty()
-    }
-
-    /// The size of the underlying buffer. For inflate, use `size` instead. This function is used
-    /// in `inflateBack` which does not consider the padding.
-    pub fn buffer_size(&self) -> usize {
-        assert!(self.buf.len().is_power_of_two());
-        self.buf.len()
     }
 
     pub fn size(&self) -> usize {
         self.size
     }
 
-    pub(crate) fn set_size(&mut self, size: usize) {
-        assert!(size + Self::padding() <= self.buf.len());
-        self.size = size;
-    }
-
     /// number of bytes in the window. Saturates at `Self::capacity`.
     pub fn have(&self) -> usize {
         self.have
-    }
-
-    pub unsafe fn set_have(&mut self, have: usize) {
-        self.have = have;
     }
 
     /// Position where the next byte will be written
@@ -100,6 +94,7 @@ impl<'a> Window<'a> {
         self.buf.as_ptr()
     }
 
+    #[cfg(test)]
     pub fn as_mut_ptr(&mut self) -> *mut u8 {
         self.buf.as_mut_ptr()
     }
@@ -185,28 +180,16 @@ impl<'a> Window<'a> {
     }
 
     #[cfg(test)]
-    pub fn new_in(alloc: &crate::inflate::Allocator<'a>, window_bits: usize) -> Option<Self> {
+    pub fn new_in(alloc: &crate::allocate::Allocator, window_bits: usize) -> Self {
         let len = (1 << window_bits) + Self::padding();
-        let ptr = alloc.allocate_zeroed_buffer(len)?;
+        let ptr = alloc.allocate_zeroed_buffer(len);
 
-        Some(Self {
+        Self {
+            // SAFETY: the allocation above holds `len` zeroed bytes, and only this window uses it.
             buf: unsafe { WeakSliceMut::from_raw_parts_mut(ptr.as_ptr(), len) },
             size: 1 << window_bits,
             have: 0,
             next: 0,
-        })
-    }
-
-    pub unsafe fn clone_to(&self, ptr: *mut u8, len: usize) -> Self {
-        debug_assert_eq!(self.buf.len(), len);
-
-        unsafe { core::ptr::copy_nonoverlapping(self.buf.as_ptr(), ptr, len) };
-
-        Self {
-            buf: unsafe { WeakSliceMut::from_raw_parts_mut(ptr, len) },
-            size: self.size,
-            have: self.have,
-            next: self.next,
         }
     }
 
@@ -216,12 +199,12 @@ impl<'a> Window<'a> {
     }
 }
 
-#[cfg(all(test, feature = "rust-allocator"))]
+#[cfg(test)]
 mod test {
     use super::*;
 
     fn alloc_window(window_bits_log2: usize) -> Window<'static> {
-        let mut window = Window::new_in(&crate::allocate::RUST, window_bits_log2).unwrap();
+        let mut window = Window::new_in(&crate::allocate::Allocator, window_bits_log2);
         window.have = 0;
         window.next = 0;
         window
@@ -239,7 +222,9 @@ mod test {
         let (ptr, len) = window.into_raw_parts();
         assert_eq!(ptr.cast_const(), start);
         assert!(len >= size); // >= because the impl is allowed to add padding to the internal buffer
-        unsafe { crate::allocate::RUST.deallocate(ptr, buffer_size) }
+        // SAFETY: `alloc_window` allocated the buffer with `allocate_zeroed_buffer(buffer_size)`,
+        // and the window is no longer used.
+        unsafe { crate::allocate::Allocator.deallocate(ptr, buffer_size) }
     }
 
     #[test]
@@ -264,12 +249,10 @@ mod test {
 
         assert_eq!(checksum, 6946835);
 
-        unsafe {
-            crate::allocate::RUST.deallocate(
-                window.buf.as_mut_slice().as_mut_ptr(),
-                window.buf.as_slice().len(),
-            )
-        }
+        // SAFETY: `alloc_window` allocated the buffer with `allocate_zeroed_buffer` for its
+        // length, the window's pointer is the allocation's (a slice's pointer would cover only
+        // the slice), and the window is not used afterwards.
+        unsafe { crate::allocate::Allocator.deallocate(window.as_mut_ptr(), window.buf.len()) }
     }
 
     #[test]
@@ -294,12 +277,10 @@ mod test {
 
         assert_eq!(checksum, 1769481);
 
-        unsafe {
-            crate::allocate::RUST.deallocate(
-                window.buf.as_mut_slice().as_mut_ptr(),
-                window.buf.as_slice().len(),
-            )
-        }
+        // SAFETY: `alloc_window` allocated the buffer with `allocate_zeroed_buffer` for its
+        // length, the window's pointer is the allocation's (a slice's pointer would cover only
+        // the slice), and the window is not used afterwards.
+        unsafe { crate::allocate::Allocator.deallocate(window.as_mut_ptr(), window.buf.len()) }
     }
 
     #[test]
@@ -318,9 +299,9 @@ mod test {
 
         assert_eq!(checksum, 10813485);
 
-        unsafe {
-            crate::allocate::RUST
-                .deallocate(window.buf.as_mut_slice().as_mut_ptr(), window.buf.len())
-        }
+        // SAFETY: `alloc_window` allocated the buffer with `allocate_zeroed_buffer` for its
+        // length, the window's pointer is the allocation's (a slice's pointer would cover only
+        // the slice), and the window is not used afterwards.
+        unsafe { crate::allocate::Allocator.deallocate(window.as_mut_ptr(), window.buf.len()) }
     }
 }

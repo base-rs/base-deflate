@@ -1,4 +1,15 @@
-use core::fmt;
+// Released under the zlib License.
+// Copyright, 2024, by Ameer Ghani.
+// Copyright, 2024, by Folkert.
+// Copyright, 2024, by Jonas Kruckenberg.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2024-2026, by Folkert de Vries.
+// Copyright, 2025, by Brian Pane.
+// Copyright, 2026, by Aelin Reidel.
+// Copyright, 2026, by Samuel Williams.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
 use core::mem::MaybeUninit;
 use core::ops::Range;
 
@@ -41,13 +52,6 @@ impl<'a> Writer<'a> {
         // ensuring the latter.
         let buf = unsafe { WeakSliceMut::from_raw_parts_mut(ptr as *mut MaybeUninit<u8>, len) };
         Writer { buf, filled: 0 }
-    }
-
-    #[inline]
-    pub unsafe fn new_uninit_raw(ptr: *mut u8, len: usize, capacity: usize) -> Writer<'a> {
-        let buf =
-            unsafe { WeakSliceMut::from_raw_parts_mut(ptr as *mut MaybeUninit<u8>, capacity) };
-        Writer { buf, filled: len }
     }
 
     /// Pointer to where the next byte will be written
@@ -137,10 +141,10 @@ impl<'a> Writer<'a> {
             return self.extend_from_window_help::<32>(window, range);
         }
 
+        // SSE2 is part of x86-64, so 16-byte chunks always serve there.
         #[cfg(target_arch = "x86_64")]
-        if crate::cpu_features::is_enabled_sse() {
-            return self.extend_from_window_help::<16>(window, range);
-        }
+        #[allow(clippy::needless_return)]
+        return self.extend_from_window_help::<16>(window, range);
 
         #[cfg(target_arch = "aarch64")]
         if crate::cpu_features::is_enabled_neon() {
@@ -162,6 +166,7 @@ impl<'a> Writer<'a> {
             return self.extend_from_window_help::<16>(window, range);
         }
 
+        #[cfg(not(target_arch = "x86_64"))]
         self.extend_from_window_help::<8>(window, range)
     }
 
@@ -178,7 +183,8 @@ impl<'a> Writer<'a> {
             // at the end, making it always safe to perform an (unaligned) Chunk read anywhere in
             // the window slice.
             //
-            // The calling function checks for CPU features requirements for C.
+            // The check above leaves room for the chunked writes at `next_out`, and the chunk
+            // copies are plain unaligned reads and writes, which need no target features.
             unsafe {
                 let src = window.as_ptr();
                 Self::copy_chunk_unchecked::<N>(
@@ -191,24 +197,6 @@ impl<'a> Writer<'a> {
             let buf = &window.as_slice()[range];
             self.buf.as_mut_slice()[self.filled..][..buf.len()]
                 .copy_from_slice(slice_to_uninit(buf));
-        }
-
-        self.filled += len;
-    }
-
-    /// Variant of `extend_from_window` used with `inflateBack`. It does not attempt a chunked
-    /// copy, because there is no padding at the end and the window and output buffer alias.
-    /// So a standard `memmove` will have to do.
-    #[inline(always)]
-    pub fn extend_from_window_back(&mut self, window: &super::window::Window, range: Range<usize>) {
-        let len = range.end - range.start;
-
-        unsafe {
-            core::ptr::copy(
-                window.as_ptr().add(range.start),
-                self.buf.as_mut_ptr().add(self.filled).cast(),
-                len,
-            );
         }
 
         self.filled += len;
@@ -246,10 +234,10 @@ impl<'a> Writer<'a> {
             return self.copy_match_help::<32>(offset_from_end, length);
         }
 
+        // SSE2 is part of x86-64, so 16-byte chunks always serve there.
         #[cfg(target_arch = "x86_64")]
-        if crate::cpu_features::is_enabled_sse() {
-            return self.copy_match_help::<16>(offset_from_end, length);
-        }
+        #[allow(clippy::needless_return)]
+        return self.copy_match_help::<16>(offset_from_end, length);
 
         #[cfg(target_arch = "aarch64")]
         if crate::cpu_features::is_enabled_neon() {
@@ -271,6 +259,7 @@ impl<'a> Writer<'a> {
             return self.copy_match_help::<16>(offset_from_end, length);
         }
 
+        #[cfg(not(target_arch = "x86_64"))]
         self.copy_match_help::<8>(offset_from_end, length)
     }
 
@@ -306,36 +295,6 @@ impl<'a> Writer<'a> {
             }
         } else {
             Self::copy_chunked_within::<N>(buf, capacity, current, offset_from_end, length);
-        }
-    }
-
-    /// Variant of `copy_match` used with `inflateBack`. It does not attempt a chunked
-    /// copy, because there is no padding at the end.
-    #[inline(always)]
-    pub fn copy_match_back(&mut self, offset_from_end: usize, length: usize) {
-        let capacity = self.buf.len();
-        let len = Ord::min(self.filled + length, capacity);
-        let buf = &mut self.buf.as_mut_slice()[..len];
-
-        let current = self.filled;
-        self.filled += length;
-
-        // Note also that the referenced string may overlap the current
-        // position; for example, if the last 2 bytes decoded have values
-        // X and Y, a string reference with <length = 5, distance = 2>
-        // adds X,Y,X,Y,X to the output stream.
-
-        match offset_from_end {
-            1 => {
-                // this will just repeat this value many times
-                let element = buf[current - 1];
-                buf[current..][..length].fill(element);
-            }
-            _ => {
-                for i in 0..length {
-                    buf[current + i] = buf[current - offset_from_end + i];
-                }
-            }
         }
     }
 
@@ -381,12 +340,14 @@ impl<'a> Writer<'a> {
 
         // SAFETY: We checked above that length != 0, so there is at least one chunk remaining.
         let chunk = unsafe { load_chunk::<N>(src) };
+        // SAFETY: as above, the caller ensured that `dst` has room for at least one chunk.
         unsafe { store_chunk::<N>(dst, chunk) };
 
         // SAFETY: src and dest haven't been modified yet, and we checked above that
         // length != 0, so adding one chunk (N bytes) to both src and dst will result in
         // a pointer in (or just at the end of) each of the underlying buffers.
         src = unsafe { src.add(N) };
+        // SAFETY: as above.
         dst = unsafe { dst.add(N) };
 
         while src < end {
@@ -395,12 +356,14 @@ impl<'a> Writer<'a> {
             // end. Note that, if length is not a multiple of N, we will copy up to N-1 bytes
             // past end.
             let chunk = unsafe { load_chunk::<N>(src) };
+            // SAFETY: as above, for the writes to dst.
             unsafe { store_chunk::<N>(dst, chunk) };
 
             // SAFETY: Because src is currently < end, we have at least one more chunk available
             // to copy, so there is room to advance the pointers by N within both the src and
             // dst bufs.
             src = unsafe { src.add(N) };
+            // SAFETY: as above.
             dst = unsafe { dst.add(N) };
         }
     }
@@ -424,17 +387,9 @@ unsafe fn store_chunk<const N: usize>(out: *mut MaybeUninit<u8>, chunk: [MaybeUn
     unsafe { core::ptr::write_unaligned(out.cast(), chunk) }
 }
 
-impl fmt::Debug for Writer<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Writer")
-            .field("ptr", &self.buf.as_ptr())
-            .field("filled", &self.filled)
-            .field("capacity", &self.capacity())
-            .finish()
-    }
-}
-
 fn slice_to_uninit(slice: &[u8]) -> &[MaybeUninit<u8>] {
+    // SAFETY: `MaybeUninit<u8>` has the layout of `u8`, and the shared reference allows no writes,
+    // so no uninitialized bytes can be stored through it.
     unsafe { &*(slice as *const [u8] as *const [MaybeUninit<u8>]) }
 }
 
@@ -452,6 +407,8 @@ mod test {
     fn test_copy_match(offset_from_end: usize, length: usize) {
         let mut buf = test_array();
         let mut writer = Writer {
+            // SAFETY: `buf` is a local array of `buf.len()` elements, used only through the
+            // writer until the writer's last use.
             buf: unsafe { WeakSliceMut::from_raw_parts_mut(buf.as_mut_ptr(), buf.len()) },
             filled: M,
         };
@@ -463,7 +420,10 @@ mod test {
             naive[M + i] = naive[M - offset_from_end + i];
         }
 
+        // SAFETY: `test_array` initializes every element, and the writer writes only bytes it
+        // copied from the array.
         let buf = unsafe { core::mem::transmute::<[MaybeUninit<u8>; 128], [u8; N]>(buf) };
+        // SAFETY: `test_array` initializes every element, and the loop above copies among them.
         let naive = unsafe { core::mem::transmute::<[MaybeUninit<u8>; 128], [u8; N]>(naive) };
         assert_eq!(
             buf[M..][..length],
@@ -472,59 +432,48 @@ mod test {
         );
     }
 
+    /// Copies a match with chunks of `W` bytes, and checks it against a byte-by-byte copy.
+    fn test_copy_match_help<const W: usize>(offset_from_end: usize, length: usize) {
+        let mut buf = test_array();
+        let mut writer = Writer {
+            // SAFETY: `buf` is a local array of `buf.len()` elements, used only through the
+            // writer until the writer's last use.
+            buf: unsafe { WeakSliceMut::from_raw_parts_mut(buf.as_mut_ptr(), buf.len()) },
+            filled: M,
+        };
+        writer.copy_match_help::<W>(offset_from_end, length);
+        assert_eq!(writer.filled, M + length);
+
+        let mut naive = test_array();
+        for i in 0..length {
+            naive[M + i] = naive[M - offset_from_end + i];
+        }
+        // SAFETY: `test_array` initializes every element, and the copies are among them.
+        let (buf, naive) = unsafe {
+            (
+                core::mem::transmute::<[MaybeUninit<u8>; 128], [u8; N]>(buf),
+                core::mem::transmute::<[MaybeUninit<u8>; 128], [u8; N]>(naive),
+            )
+        };
+        assert_eq!(
+            buf[M..][..length],
+            naive[M..][..length],
+            "{W} {offset_from_end} {length}"
+        );
+    }
+
+    /// Every chunk width, whichever the dispatch picks: the chunks are plain unaligned copies,
+    /// which need no target features.
     #[test]
-    fn copy_chunk_unchecked() {
-        let offset_from_end = 17;
-        let length = 17;
-
-        macro_rules! helper {
-            ($func:expr) => {
-                let mut buf = test_array();
-                let mut writer = Writer {
-                    buf: unsafe { WeakSliceMut::from_raw_parts_mut(buf.as_mut_ptr(), buf.len()) },
-                    filled: M,
-                };
-
-                $func(&mut writer, offset_from_end, length);
-            };
+    fn copy_match_at_every_width() {
+        for offset_from_end in [1, 2, 3, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64] {
+            for length in [0, 1, 3, 16, 17, 32, 40, 63] {
+                test_copy_match_help::<64>(offset_from_end, length);
+                test_copy_match_help::<32>(offset_from_end, length);
+                test_copy_match_help::<16>(offset_from_end, length);
+                test_copy_match_help::<8>(offset_from_end, length);
+            }
         }
-
-        #[cfg(target_arch = "x86_64")]
-        if crate::cpu_features::is_enabled_avx512() {
-            helper!(Writer::copy_match_help::<64>);
-        }
-
-        #[cfg(target_arch = "x86_64")]
-        if crate::cpu_features::is_enabled_avx2_and_bmi2() {
-            helper!(Writer::copy_match_help::<32>);
-        }
-
-        #[cfg(target_arch = "x86_64")]
-        if crate::cpu_features::is_enabled_sse() {
-            helper!(Writer::copy_match_help::<16>);
-        }
-
-        #[cfg(target_arch = "aarch64")]
-        if crate::cpu_features::is_enabled_neon() {
-            helper!(Writer::copy_match_help::<16>);
-        }
-
-        #[cfg(all(target_arch = "loongarch64", feature = "lsx"))]
-        if crate::cpu_features::is_enabled_lsx() {
-            helper!(Writer::copy_match_help::<16>);
-        }
-
-        #[cfg(all(target_arch = "powerpc64", feature = "altivec"))]
-        if crate::cpu_features::is_enabled_altivec() {
-            helper!(Writer::copy_match_help::<16>);
-        }
-
-        #[cfg(target_arch = "wasm32")]
-        if crate::cpu_features::is_enabled_simd128() {
-            helper!(Writer::copy_match_help::<16>);
-        }
-
-        helper!(Writer::copy_match_help::<8>);
     }
 
     #[test]
@@ -541,12 +490,15 @@ mod test {
     fn copy_match_insufficient_space_for_simd() {
         let mut buf = [1, 2, 3, 0xAA, 0xAA].map(MaybeUninit::new);
         let mut writer = Writer {
+            // SAFETY: `buf` is a local array of `buf.len()` elements, used only through the
+            // writer until the writer's last use.
             buf: unsafe { WeakSliceMut::from_raw_parts_mut(buf.as_mut_ptr(), buf.len()) },
             filled: 3,
         };
 
         writer.copy_match(3, 2);
 
+        // SAFETY: every element was initialized, and the writer copied only among them.
         assert_eq!(buf.map(|e| unsafe { e.assume_init() }), [1, 2, 3, 1, 2]);
     }
 }

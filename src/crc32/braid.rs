@@ -1,3 +1,14 @@
+// Released under the zlib License.
+// Copyright, 2024, by Ameer Ghani.
+// Copyright, 2024, by Andrei Homescu.
+// Copyright, 2024, by Folkert.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2024-2025, by Folkert de Vries.
+// Copyright, 2026, by Parker Loflin.
+// Copyright, 2026, by Samuel Williams.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
 // Several implementations of CRC-32:
 // * A naive byte-granularity approach
 // * A word-sized approach that processes a usize word at a time
@@ -22,11 +33,6 @@ const _: () = assert!(W >= core::mem::size_of::<u32>());
 static CRC32_BYTE_TABLE: [[u32; 256]; 1] = build_crc32_table::<256, 1, 1>();
 // CRC32_WORD_TABLE is MulWordByXpowD.
 static CRC32_WORD_TABLE: [[u32; 256]; W] = build_crc32_table::<256, W, 1>();
-
-// FIXME: make const fn when msrv allows.
-pub(crate) fn get_crc_table() -> &'static [u32; 256] {
-    &CRC32_BYTE_TABLE[0]
-}
 
 // Work-around for not being able to define generic consts or statics
 // Crc32BraidTable::<N>::TABLE is the generic table for any braid size N.
@@ -150,12 +156,29 @@ mod test {
 
     fn crc32_words(data: &[u8], start: u32) -> u32 {
         // Get a word-aligned sub-slice of the input data
+        // SAFETY: every bit pattern of a `usize` is valid, so its bytes can be read as one.
         let (prefix, words, suffix) = unsafe { data.align_to::<usize>() };
         let crc = !start;
         let crc = crc32_naive_inner(prefix, crc);
         let crc = crc32_words_inner(words, crc, &[]);
         let crc = crc32_naive_inner(suffix, crc);
         !crc
+    }
+
+    /// The tables are built at compile time; built again at run time, they are the same, and the
+    /// byte table has the CRC-32 of each byte, as zlib's `crc_table` does.
+    #[test]
+    fn tables_built_at_run_time_match() {
+        let byte = build_crc32_table::<256, 1, 1>();
+        assert_eq!(byte, CRC32_BYTE_TABLE);
+        assert_eq!(byte[0][0], 0);
+        assert_eq!(byte[0][1], 0x7707_3096);
+        assert_eq!(byte[0][255], 0x2d02_ef8d);
+        assert_eq!(build_crc32_table::<256, W, 1>(), CRC32_WORD_TABLE);
+        assert_eq!(
+            build_crc32_table::<256, W, 5>(),
+            Crc32BraidTable::<5>::TABLE
+        );
     }
 
     #[test]
@@ -168,9 +191,8 @@ mod test {
         let v = [0, 0, 0, 0, 0, 16, 0, 1];
         let start = 1534327806;
 
-        let mut h = crc32fast::Hasher::new_with_initial(start);
-        h.update(&v[..]);
-        assert_eq!(crc32_words(&v[..], start), h.finalize());
+        let expected = crate::crc32::reference(start, &v[..]);
+        assert_eq!(crc32_words(&v[..], start), expected);
     }
 
     #[test]
@@ -182,44 +204,38 @@ mod test {
 
         // test alignment
         for i in 0..8 {
-            let mut h = crc32fast::Hasher::new_with_initial(start);
-            h.update(&v[i..]);
-            assert_eq!(crc32_braid::<5>(start, &v[i..]), h.finalize());
+            let expected = crate::crc32::reference(start, &v[i..]);
+            assert_eq!(crc32_braid::<5>(start, &v[i..]), expected);
         }
     }
 
     quickcheck::quickcheck! {
-        fn naive_is_crc32fast(v: Vec<u8>, start: u32) -> bool {
-            let mut h = crc32fast::Hasher::new_with_initial(start);
-            h.update(&v[..]);
-            crc32_naive(&v[..], start) == h.finalize()
+        fn naive_is_the_reference(v: Vec<u8>, start: u32) -> bool {
+            let expected = crate::crc32::reference(start, &v[..]);
+            crc32_naive(&v[..], start) == expected
         }
 
-        fn words_is_crc32fast(v: Vec<u8>, start: u32) -> bool {
-            let mut h = crc32fast::Hasher::new_with_initial(start);
-            h.update(&v[..]);
-            crc32_words(&v[..], start) == h.finalize()
-        }
-
-        #[cfg_attr(miri, ignore)]
-        fn braid_4_is_crc32fast(v: Vec<u8>, start: u32) -> bool {
-            let mut h = crc32fast::Hasher::new_with_initial(start);
-            h.update(&v[..]);
-            crc32_braid::<4>(start, &v[..]) == h.finalize()
+        fn words_is_the_reference(v: Vec<u8>, start: u32) -> bool {
+            let expected = crate::crc32::reference(start, &v[..]);
+            crc32_words(&v[..], start) == expected
         }
 
         #[cfg_attr(miri, ignore)]
-        fn braid_5_is_crc32fast(v: Vec<u8>, start: u32) -> bool {
-            let mut h = crc32fast::Hasher::new_with_initial(start);
-            h.update(&v[..]);
-            crc32_braid::<5>(start, &v[..]) == h.finalize()
+        fn braid_4_is_the_reference(v: Vec<u8>, start: u32) -> bool {
+            let expected = crate::crc32::reference(start, &v[..]);
+            crc32_braid::<4>(start, &v[..]) == expected
         }
 
         #[cfg_attr(miri, ignore)]
-        fn braid_6_is_crc32fast(v: Vec<u8>, start: u32) -> bool {
-            let mut h = crc32fast::Hasher::new_with_initial(start);
-            h.update(&v[..]);
-            crc32_braid::<6>(start, &v[..]) == h.finalize()
+        fn braid_5_is_the_reference(v: Vec<u8>, start: u32) -> bool {
+            let expected = crate::crc32::reference(start, &v[..]);
+            crc32_braid::<5>(start, &v[..]) == expected
+        }
+
+        #[cfg_attr(miri, ignore)]
+        fn braid_6_is_the_reference(v: Vec<u8>, start: u32) -> bool {
+            let expected = crate::crc32::reference(start, &v[..]);
+            crc32_braid::<6>(start, &v[..]) == expected
         }
     }
 }

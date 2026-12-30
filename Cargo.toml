@@ -1,47 +1,58 @@
 [package]
-name = "zlib-rs"
-readme = "README.md"
-description = "A memory-safe zlib implementation written in rust"
-version = "0.6.10"
-edition = "2021"
-license = "Zlib"
-repository = "https://github.com/trifectatechfoundation/zlib-rs"
-homepage = "https://github.com/trifectatechfoundation/zlib-rs"
-publish = true
-rust-version = "1.75" # MSRV
+name = "base-deflate"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT AND Zlib"
+repository = "https://github.com/base-rs/base-deflate"
+description = "Safe, streaming DEFLATE, zlib and gzip compression, derived from zlib-rs, with buffers sized from their options"
+documentation = "https://docs.rs/base-deflate"
+readme = "readme.md"
+keywords = ["deflate", "zlib", "gzip", "compression", "websocket"]
+categories = ["compression", "network-programming"]
+include = ["src/**", "tests/**", "design/**", "Cargo.toml", "readme.md", "license.md", "license-zlib.md", "releases.md"]
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)", "cfg(zlib_debug)", "cfg(coverage)"] }
 
-# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+missing_safety_doc = "deny"
+# zlib-rs supports Rust versions without `is_multiple_of`, `as_chunks` and `repeat_n`; keeping
+# its code as it is keeps cherry-picks from it clean.
+manual_is_multiple_of = "allow"
+chunks_exact_to_as_chunks = "allow"
+manual_repeat_n = "allow"
 
 [features]
-default = ["std", "c-allocator"]
-std = ["rust-allocator"]
-c-allocator = [] # expose a malloc-based C allocator
-rust-allocator = [] # expose a rust global alloctor
-__internal-fuzz = ["arbitrary"]
-__internal-fuzz-disable-checksum = [] # disable checksum validation on inflate
-__internal-test = ["quickcheck"]
-__internal-api = [] # export internal symbols for use in `libz-rs-sys`.
-ZLIB_DEBUG = []
-vpclmulqdq = [] # use avx512 to speed up crc32. Only stable from 1.89.0 onwards.
-avx512 = ["vpclmulqdq"] # use avx512 to speed up crc32 and adler32. Only stable from 1.89.0 onwards.
-lsx = [] # use LSX to speed up various parts of zlib-rs. Only stable from 1.102.0 onwards.
-altivec = [] # use AltiVec, VSX and POWER9 vector instructions to speed up various parts of zlib-rs. Not stable.
-
+default = ["std"]
+# Detects CPU features at run time; without it, only those enabled at compile time are used.
+std = []
+# Uses VPCLMULQDQ for CRC-32.
+vpclmulqdq = []
+# Uses AVX-512 for CRC-32 and Adler-32.
+avx512 = ["vpclmulqdq"]
+# Uses LSX on LoongArch; needs Rust 1.101, past the minimum version.
+lsx = []
+# Uses AltiVec, VSX and POWER9 vector instructions on PowerPC; needs a nightly compiler.
+altivec = []
 
 [dependencies]
-arbitrary = { version = "1.0", optional = true, features = ["derive"] }
-quickcheck = { version = "1.0.3", default-features = false, features = [], optional = true }
 
 [dev-dependencies]
 crc32fast = "1.3.2"
-memoffset = "0.9.1"
-quickcheck = { version = "1.0.3", default-features = false, features = [] }
-
-[profile.release]
-debug = true
+# zlib-ng in zlib-compat mode, to compare with.
+libz-sys = { version = "1.1.29", default-features = false, features = ["zlib-ng"] }
+quickcheck = { version = "1.0.3", default-features = false }
 
 [profile.dev]
-opt-level = 1 # required for the tail calls in inflate to optimize
+# Required for the tail calls in inflate to be optimized.
+opt-level = 1
+
+[workspace]
+members = ["bake"]
+resolver = "3"
+
+[workspace.metadata.bake]
+manifest = "bake/Cargo.toml"

@@ -1,6 +1,13 @@
+// Released under the zlib License.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2025, by Folkert de Vries.
+// Copyright, 2026, by Samuel Williams.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
 use core::arch::x86_64::{
-    __m512i, _mm512_add_epi32, _mm512_dpbusd_epi32, _mm512_loadu_si512, _mm512_sad_epu8,
-    _mm512_setzero_si512, _mm512_slli_epi32, _mm512_zextsi128_si512, _mm_cvtsi32_si128,
+    __m512i, _mm_cvtsi32_si128, _mm512_add_epi32, _mm512_dpbusd_epi32, _mm512_loadu_si512,
+    _mm512_sad_epu8, _mm512_setzero_si512, _mm512_slli_epi32, _mm512_zextsi128_si512,
 };
 
 use super::avx512::{_mm512_reduce_add_epu32, partial_hsum};
@@ -24,10 +31,11 @@ const DOT2V: __m512i = __m512i_literal({
     arr
 });
 
-pub fn adler32_avx512(adler: u32, src: &[u8]) -> u32 {
-    assert!(cfg!(target_feature = "avx512bw"));
-    assert!(cfg!(target_feature = "avx512vnni"));
-    // SAFETY: the assertion above ensures this code is not executed unless the CPU has avx512.
+/// # Safety
+///
+/// The CPU must support the `avx512bw` and `avx512vnni` target features.
+pub(super) unsafe fn adler32_avx512(adler: u32, src: &[u8]) -> u32 {
+    // SAFETY: the caller guarantees the target features.
     unsafe { adler32_avx512_vnni(adler, src) }
 }
 
@@ -43,6 +51,10 @@ pub(super) fn adler32_avx512_vnni(mut adler: u32, mut src: &[u8]) -> u32 {
     adler1 = (adler >> 16) & 0xffff;
     adler0 = adler & 0xffff;
 
+    // SAFETY: each 64-byte load is from a `src` with at least 64 bytes (`k` is at most
+    // `src.len()`) or, in the unrolled loop, 128 bytes, without alignment requirements, and this
+    // function's target features cover the intrinsics, including those of `partial_hsum` and
+    // `_mm512_reduce_add_epu32`, which need avx512f, implied by avx512bw.
     unsafe {
         'rem_peel: loop {
             if src.len() < 32 {
@@ -131,60 +143,81 @@ pub(super) fn adler32_avx512_vnni(mut adler: u32, mut src: &[u8]) -> u32 {
 }
 
 #[cfg(test)]
-#[cfg(target_feature = "avx512vnni")]
-#[cfg(target_feature = "avx512bw")]
 mod test {
     use super::*;
-    use core::arch::x86_64::__m256i;
+
+    /// The literal, made at compile time for the constants, also at run time.
+    #[test]
+    fn m512i_literal_keeps_the_bytes_in_order() {
+        let bytes: [u8; 64] = core::array::from_fn(|i| (i as u8).wrapping_mul(37));
+        // SAFETY: `__m512i` is 64 bytes, and every bit pattern is a valid `[u8; 64]`.
+        let back: [u8; 64] = unsafe { core::mem::transmute(__m512i_literal(bytes)) };
+        assert_eq!(back, bytes);
+    }
 
     #[test]
     fn empty_input() {
-        let avx512 = unsafe { adler32_avx512(0, &[]) };
-        let rust = crate::adler32::generic::adler32_rust(0, &[]);
+        crate::cpu_features::is_enabled_avx512_vnni().then(|| {
+            // SAFETY: `is_enabled_avx512_vnni()` checked the target features at run time.
+            let avx512 = unsafe { adler32_avx512(0, &[]) };
+            let rust = crate::adler32::generic::adler32_rust(0, &[]);
 
-        assert_eq!(rust, avx512);
+            assert_eq!(rust, avx512);
+        });
     }
 
     #[test]
     fn zero_chunks() {
-        let input = &[
-            1u8, 39, 76, 148, 0, 58, 0, 14, 255, 59, 1, 229, 1, 83, 5, 84, 207, 152, 188,
-        ];
-        let avx512 = unsafe { adler32_avx512(0, input) };
-        let rust = crate::adler32::generic::adler32_rust(0, input);
+        crate::cpu_features::is_enabled_avx512_vnni().then(|| {
+            let input = &[
+                1u8, 39, 76, 148, 0, 58, 0, 14, 255, 59, 1, 229, 1, 83, 5, 84, 207, 152, 188,
+            ];
+            // SAFETY: `is_enabled_avx512_vnni()` checked the target features at run time.
+            let avx512 = unsafe { adler32_avx512(0, input) };
+            let rust = crate::adler32::generic::adler32_rust(0, input);
 
-        assert_eq!(rust, avx512);
+            assert_eq!(rust, avx512);
+        });
     }
 
     #[test]
     fn one_chunk() {
-        let input: [u8; 85] = core::array::from_fn(|i| i as u8);
-        let avx512 = unsafe { adler32_avx512(0, &input) };
-        let rust = crate::adler32::generic::adler32_rust(0, &input);
+        crate::cpu_features::is_enabled_avx512_vnni().then(|| {
+            let input: [u8; 85] = core::array::from_fn(|i| i as u8);
+            // SAFETY: `is_enabled_avx512_vnni()` checked the target features at run time.
+            let avx512 = unsafe { adler32_avx512(0, &input) };
+            let rust = crate::adler32::generic::adler32_rust(0, &input);
 
-        assert_eq!(rust, avx512);
+            assert_eq!(rust, avx512);
+        });
     }
 
     #[test]
     fn foobar() {
-        let v = vec![
-            0u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 27, 255, 209, 220, 0, 0, 0, 0, 0, 0,
-            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-            0, 0, 0, 0, 0, 0, 0, 0, 0,
-        ];
-        let start = 0;
-        let avx512 = unsafe { adler32_avx512(start, &v) };
-        let rust = crate::adler32::generic::adler32_rust(start, &v);
+        crate::cpu_features::is_enabled_avx512_vnni().then(|| {
+            let v = vec![
+                0u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 27, 255, 209, 220, 0, 0, 0, 0, 0,
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            ];
+            let start = 0;
+            // SAFETY: `is_enabled_avx512_vnni()` checked the target features at run time.
+            let avx512 = unsafe { adler32_avx512(start, &v) };
+            let rust = crate::adler32::generic::adler32_rust(start, &v);
 
-        assert_eq!(rust, avx512);
+            assert_eq!(rust, avx512);
+        });
     }
 
     quickcheck::quickcheck! {
         fn adler32_avx512_is_adler32_rust(v: Vec<u8>, start: u32) -> bool {
+            !crate::cpu_features::is_enabled_avx512_vnni() || {
+            // SAFETY: `is_enabled_avx512_vnni()` checked the target features at run time.
             let avx512 = unsafe { adler32_avx512(start, &v) };
             let rust = crate::adler32::generic::adler32_rust(start, &v);
 
             rust == avx512
+            }
         }
     }
 
@@ -201,25 +234,31 @@ mod test {
 
     #[test]
     fn start_alignment() {
-        // SIMD algorithm is sensitive to alignment;
-        for i in 0..16 {
-            for start in [crate::ADLER32_INITIAL_VALUE as u32, 42] {
-                let avx512 = unsafe { adler32_avx512(start, &INPUT[i..]) };
-                let rust = crate::adler32::generic::adler32_rust(start, &INPUT[i..]);
+        crate::cpu_features::is_enabled_avx512_vnni().then(|| {
+            // SIMD algorithm is sensitive to alignment;
+            for i in 0..16 {
+                for start in [crate::ADLER32_INITIAL_VALUE as u32, 42] {
+                    // SAFETY: `is_enabled_avx512_vnni()` checked the target features at run time.
+                    let avx512 = unsafe { adler32_avx512(start, &INPUT[i..]) };
+                    let rust = crate::adler32::generic::adler32_rust(start, &INPUT[i..]);
 
-                assert_eq!(avx512, rust, "offset = {i}, start = {start}");
+                    assert_eq!(avx512, rust, "offset = {i}, start = {start}");
+                }
             }
-        }
+        });
     }
 
     #[test]
     #[cfg_attr(miri, ignore)]
     fn large_input() {
-        const DEFAULT: &[u8] = include_bytes!("../deflate/test-data/paper-100k.pdf");
+        crate::cpu_features::is_enabled_avx512_vnni().then(|| {
+            const DEFAULT: &[u8] = include_bytes!("../deflate/test-data/paper-100k.pdf");
 
-        let avx512 = unsafe { adler32_avx512(42, DEFAULT) };
-        let rust = crate::adler32::generic::adler32_rust(42, DEFAULT);
+            // SAFETY: `is_enabled_avx512_vnni()` checked the target features at run time.
+            let avx512 = unsafe { adler32_avx512(42, DEFAULT) };
+            let rust = crate::adler32::generic::adler32_rust(42, DEFAULT);
 
-        assert_eq!(avx512, rust);
+            assert_eq!(avx512, rust);
+        });
     }
 }

@@ -1,18 +1,15 @@
+// Released under the zlib License.
+// Copyright, 2024, by Folkert.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2025-2026, by Folkert de Vries.
+// Copyright, 2026, by Samuel Williams.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
+//! Polynomial arithmetic modulo the crc32 polynomial, with which the aarch64 and loongarch64
+//! implementations combine the checksums of interleaved batches.
+
 use super::braid::CRC32_LSB_POLY;
-
-pub const fn crc32_combine(crc1: u32, crc2: u32, len2: u64) -> u32 {
-    crc32_combine_op(crc1, crc2, crc32_combine_gen(len2))
-}
-
-#[inline(always)]
-pub const fn crc32_combine_gen(len2: u64) -> u32 {
-    x2nmodp(len2, 3)
-}
-
-#[inline(always)]
-pub const fn crc32_combine_op(crc1: u32, crc2: u32, op: u32) -> u32 {
-    multmodp(op, crc1) ^ crc2
-}
 
 const X2N_TABLE: [u32; 32] = [
     0x40000000, 0x20000000, 0x08000000, 0x00800000, 0x00008000, 0xedb88320, 0xb1e6b092, 0xa06a2517,
@@ -66,50 +63,16 @@ mod test {
 
     use crate::crc32::crc32;
 
+    /// The checksum of `a` followed by `b` is the checksum of `a` shifted past `b`'s bytes,
+    /// combined with `b`'s.
     #[test]
-    fn test_crc32_combine() {
-        ::quickcheck::quickcheck(test as fn(_) -> _);
+    fn combines_checksums() {
+        ::quickcheck::quickcheck(test as fn(_, _) -> _);
 
-        fn test(data: Vec<u8>) -> bool {
-            let Some(buf_len) = data.first().copied() else {
-                return true;
-            };
-
-            let buf_size = Ord::max(buf_len, 1) as usize;
-
-            let crc0 = 0;
-            let mut crc1 = crc0;
-            let mut crc2 = crc0;
-
-            /* CRC32 */
-            for chunk in data.chunks(buf_size) {
-                let crc3 = crc32(crc0, chunk);
-                let op = crc32_combine_gen(chunk.len() as _);
-                let crc4 = crc32_combine_op(crc1, crc3, op);
-                crc1 = crc32(crc1, chunk);
-
-                assert_eq!(crc1, crc4);
-            }
-
-            crc2 = crc32(crc2, &data);
-
-            assert_eq!(crc1, crc2);
-
-            let combine1 = crc32_combine(crc1, crc2, data.len() as _);
-            let combine2 = crc32_combine(crc1, crc1, data.len() as _);
-            assert_eq!(combine1, combine2);
-
-            // Fast CRC32 combine.
-            let op = crc32_combine_gen(data.len() as _);
-            let combine1 = crc32_combine_op(crc1, crc2, op);
-            let combine2 = crc32_combine_op(crc2, crc1, op);
-            assert_eq!(combine1, combine2);
-
-            let combine1 = crc32_combine(crc1, crc2, data.len() as _);
-            let combine2 = crc32_combine_op(crc2, crc1, op);
-            assert_eq!(combine1, combine2);
-
-            true
+        fn test(a: Vec<u8>, b: Vec<u8>) -> bool {
+            let whole = crc32(0, &[a.as_slice(), b.as_slice()].concat());
+            let shift = x2nmodp(b.len() as u64, 3);
+            whole == multmodp(shift, crc32(0, &a)) ^ crc32(0, &b)
         }
     }
 }

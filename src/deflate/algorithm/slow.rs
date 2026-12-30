@@ -1,50 +1,64 @@
+// Released under the zlib License.
+// Copyright, 2024, by Folkert.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2025, by Brian Pane.
+// Copyright, 2026, by Folkert de Vries.
+// Copyright, 2026, by Samuel Williams.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
 #![forbid(unsafe_code)]
 
 use super::flush_block;
 use crate::{
-    deflate::{
-        fill_window, flush_block_only, BlockState, DeflateStream, Strategy, MIN_LOOKAHEAD,
-        STD_MIN_MATCH, WANT_MIN_MATCH,
-    },
     DeflateFlush,
+    deflate::{
+        BlockState, DeflateStream, Ending, MIN_LOOKAHEAD, STD_MIN_MATCH, Strategy, WANT_MIN_MATCH,
+        fill_window, flush_block_only,
+    },
 };
 
-pub fn deflate_slow(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockState {
+pub fn deflate_slow<const B: u32>(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockState {
     let mut hash_head; /* head of hash chain */
     let mut bflush; /* set if current block must be flushed */
     let mut dist;
     let mut match_len;
 
-    let use_longest_match_slow = stream.state.max_chain_length > 1024;
+    // The slow search rolls the hash, which is chosen for chains longer than 1024.
+    let use_longest_match_slow = matches!(
+        stream.state.hash_calc_variant,
+        crate::deflate::hash_calc::HashCalcVariant::Roll
+    );
     let valid_distance_range = 1..=stream.state.max_dist() as isize;
 
     let mut match_available = stream.state.match_available;
 
     /* Process the input block. */
-    loop {
+    let ending = loop {
         /* Make sure that we always have enough lookahead, except
          * at the end of the input file. We need STD_MAX_MATCH bytes
          * for the next match, plus WANT_MIN_MATCH bytes to insert the
          * string following the next match.
          */
         if stream.state.lookahead < MIN_LOOKAHEAD {
-            fill_window(stream);
-            if stream.state.lookahead < MIN_LOOKAHEAD && flush == DeflateFlush::NoFlush {
-                return BlockState::NeedMore;
-            }
-
-            if stream.state.lookahead == 0 {
-                break; /* flush the current block */
+            fill_window::<B>(stream);
+            if stream.state.lookahead < MIN_LOOKAHEAD {
+                let Some(ending) = flush.ending() else {
+                    return BlockState::NeedMore;
+                };
+                if stream.state.lookahead == 0 {
+                    break ending; /* flush the current block */
+                }
             }
         }
 
-        let state = &mut stream.state;
+        let state = &mut *stream.state;
 
         /* Insert the string window[strstart .. strstart+2] in the
          * dictionary, and set hash_head to the head of the hash chain:
          */
         hash_head = if state.lookahead >= WANT_MIN_MATCH {
-            state.quick_insert_string(state.strstart)
+            state.quick_insert_string::<B>(state.strstart)
         } else {
             0
         };
@@ -99,7 +113,7 @@ pub fn deflate_slow(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockSta
             let mov_fwd = state.prev_length as usize - 1;
             if max_insert > state.strstart {
                 let insert_cnt = Ord::min(mov_fwd, max_insert - state.strstart);
-                state.insert_string(state.strstart + 1, insert_cnt);
+                state.insert_string::<B>(state.strstart + 1, insert_cnt);
             }
             state.prev_length = 0;
             state.match_available = false;
@@ -134,11 +148,9 @@ pub fn deflate_slow(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockSta
             state.strstart += 1;
             state.lookahead -= 1;
         }
-    }
+    };
 
-    assert_ne!(flush, DeflateFlush::NoFlush, "no flush?");
-
-    let state = &mut stream.state;
+    let state = &mut *stream.state;
 
     if state.match_available {
         let lc = state.window.filled()[state.strstart - 1];
@@ -148,14 +160,16 @@ pub fn deflate_slow(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockSta
 
     state.insert = Ord::min(state.strstart, STD_MIN_MATCH - 1);
 
-    if flush == DeflateFlush::Finish {
-        flush_block!(stream, true);
-        return BlockState::FinishDone;
+    match ending {
+        Ending::Finish => {
+            flush_block!(stream, true);
+            BlockState::FinishDone
+        }
+        Ending::Block(kind) => {
+            if !stream.state.sym_buf.is_empty() {
+                flush_block!(stream, false);
+            }
+            BlockState::BlockDone(kind)
+        }
     }
-
-    if !stream.state.sym_buf.is_empty() {
-        flush_block!(stream, false);
-    }
-
-    BlockState::BlockDone
 }

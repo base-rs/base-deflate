@@ -1,3 +1,13 @@
+// Released under the zlib License.
+// Copyright, 2024, by Ameer Ghani.
+// Copyright, 2024, by Folkert.
+// Copyright, 2024, by Jonas Kruckenberg.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2024-2026, by Folkert de Vries.
+// Copyright, 2026, by Samuel Williams.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
 use core::arch::x86_64::{
     __m128i, _mm_and_si128, _mm_clmulepi64_si128, _mm_extract_epi32, _mm_load_si128,
     _mm_loadu_si128, _mm_or_si128, _mm_shuffle_epi8, _mm_slli_si128, _mm_srli_si128,
@@ -39,14 +49,25 @@ impl Accumulator {
         }
     }
 
+    /// # Safety
+    ///
+    /// The CPU must support the `pclmulqdq`, `sse2` and `sse4.1` target features.
     pub unsafe fn fold(&mut self, src: &[u8], start: u32) {
+        // SAFETY: the caller guarantees the target features.
         unsafe { self.fold_help::<false>(&mut [], src, start) }
     }
 
+    /// # Safety
+    ///
+    /// The CPU must support the `pclmulqdq`, `sse2` and `sse4.1` target features.
     pub unsafe fn fold_copy(&mut self, dst: &mut [u8], src: &[u8]) {
+        // SAFETY: the caller guarantees the target features.
         unsafe { self.fold_help::<true>(dst, src, 0) }
     }
 
+    /// # Safety
+    ///
+    /// The CPU must support the `pclmulqdq`, `sse2` and `sse4.1` target features.
     #[target_feature(enable = "pclmulqdq", enable = "sse2", enable = "sse4.1")]
     pub unsafe fn finish(self) -> u32 {
         const CRC_MASK1: __m128i =
@@ -78,6 +99,8 @@ impl Accumulator {
         let mut crc_fold = RK1_RK2;
 
         #[allow(unused_unsafe)] // because target features 1.1
+        // SAFETY: the intrinsics only operate on registers, and the caller guarantees the target
+        // features.
         unsafe {
             let x_tmp0 = _mm_clmulepi64_si128(xmm_crc0, crc_fold, 0x10);
             xmm_crc0 = _mm_clmulepi64_si128(xmm_crc0, crc_fold, 0x01);
@@ -130,15 +153,24 @@ impl Accumulator {
         }
     }
 
+    /// # Safety
+    ///
+    /// The CPU must support the `pclmulqdq`, `sse2` and `sse4.1` target features.
     unsafe fn fold_step<const N: usize>(&mut self) {
         self.fold = core::array::from_fn(|i| match self.fold.get(i + N) {
             Some(v) => *v,
+            // SAFETY: the caller guarantees the target features.
             None => unsafe { Self::step(self.fold[(i + N) - 4]) },
         });
     }
 
+    /// # Safety
+    ///
+    /// The CPU must support the `pclmulqdq`, `sse2` and `sse4.1` target features.
     #[inline(always)]
     unsafe fn step(input: __m128i) -> __m128i {
+        // SAFETY: the intrinsics only operate on registers, and the caller guarantees the target
+        // features.
         unsafe {
             _mm_xor_si128(
                 _mm_clmulepi64_si128(input, Self::XMM_FOLD4, 0x01),
@@ -147,6 +179,9 @@ impl Accumulator {
         }
     }
 
+    /// # Safety
+    ///
+    /// The CPU must support the `pclmulqdq`, `sse2` and `sse4.1` target features.
     unsafe fn partial_fold(&mut self, xmm_crc_part: __m128i, len: usize) {
         const PSHUFB_SHF_TABLE: [__m128i; 15] = [
             reg([0x84838281, 0x88878685, 0x8c8b8a89, 0x008f8e8d]), /* shl 15 (16 - 1)/shr1 */
@@ -166,6 +201,8 @@ impl Accumulator {
             reg([0x0201008f, 0x06050403, 0x0a090807, 0x0e0d0c0b]), /* shl  1 (16 -15)/shr15*/
         ];
 
+        // SAFETY: the intrinsics only operate on registers (the table index is bounds checked),
+        // and the caller guarantees the target features.
         unsafe {
             let xmm_shl = PSHUFB_SHF_TABLE[len - 1];
             let xmm_shr = _mm_xor_si128(xmm_shl, reg([0x80808080u32; 4]));
@@ -196,6 +233,9 @@ impl Accumulator {
         }
     }
 
+    /// # Safety
+    ///
+    /// The CPU must support the `pclmulqdq`, `sse2` and `sse4.1` target features, and `src` must be aligned to 16 bytes.
     #[allow(clippy::needless_range_loop)]
     unsafe fn progress<const N: usize, const COPY: bool>(
         &mut self,
@@ -204,6 +244,9 @@ impl Accumulator {
         init_crc: &mut u32,
     ) -> usize {
         let mut it = src.chunks_exact(16);
+        // SAFETY: each chunk has 16 bytes (`unwrap` panics when `src` is too short), aligned to 16
+        // bytes because the caller guarantees `src` is and the chunks have 16 bytes, and the caller
+        // guarantees the target features.
         let mut input: [_; N] = core::array::from_fn(|_| unsafe {
             _mm_load_si128(it.next().unwrap().as_ptr() as *const __m128i)
         });
@@ -212,27 +255,31 @@ impl Accumulator {
 
         if COPY {
             for (s, d) in input[..N].iter().zip(dst.chunks_exact_mut(16)) {
+                // SAFETY: `d` has 16 bytes, which `_mm_storeu_si128` writes without alignment
+                // requirements, and the caller guarantees the target features.
                 unsafe { _mm_storeu_si128(d.as_mut_ptr() as *mut __m128i, *s) };
             }
         } else if *init_crc != CRC32_INITIAL_VALUE {
             let xmm_initial = reg([*init_crc, 0, 0, 0]);
+            // SAFETY: the caller guarantees the target features.
             input[0] = unsafe { _mm_xor_si128(input[0], xmm_initial) };
             *init_crc = CRC32_INITIAL_VALUE;
         }
 
+        // SAFETY: the caller guarantees the target features.
         unsafe { self.fold_step::<N>() };
 
         for i in 0..N {
+            // SAFETY: the caller guarantees the target features.
             self.fold[i + (4 - N)] = unsafe { _mm_xor_si128(self.fold[i + (4 - N)], input[i]) };
         }
 
-        if COPY {
-            N * 16
-        } else {
-            0
-        }
+        if COPY { N * 16 } else { 0 }
     }
 
+    /// # Safety
+    ///
+    /// The CPU must support the `pclmulqdq`, `sse2` and `sse4.1` target features.
     #[target_feature(enable = "pclmulqdq", enable = "sse2", enable = "sse4.1")]
     unsafe fn fold_help<const COPY: bool>(
         &mut self,
@@ -266,6 +313,7 @@ impl Accumulator {
             }
 
             partial_buf.0[..src.len()].copy_from_slice(src);
+            // SAFETY: `partial_buf` has 16 bytes, aligned to 16.
             xmm_crc_part = unsafe { _mm_load_si128(partial_buf.0.as_mut_ptr() as *mut __m128i) };
             if COPY {
                 dst[..src.len()].copy_from_slice(&partial_buf.0[..src.len()]);
@@ -276,8 +324,12 @@ impl Accumulator {
 
             #[allow(unused_unsafe)] // because target features 1.1
             if !before.is_empty() {
+                // SAFETY: `src` has at least 16 bytes, which `_mm_loadu_si128` reads without
+                // alignment requirements.
                 xmm_crc_part = unsafe { _mm_loadu_si128(src.as_ptr() as *const __m128i) };
                 if COPY {
+                    // SAFETY: `dst` has as many bytes as `src`, at least 16, which
+                    // `_mm_storeu_si128` writes without alignment requirements.
                     unsafe { _mm_storeu_si128(dst.as_mut_ptr() as *mut __m128i, xmm_crc_part) };
                     dst = &mut dst[before.len()..];
                 } else {
@@ -285,51 +337,66 @@ impl Accumulator {
 
                     if !is_initial {
                         let xmm_initial = reg([init_crc, 0, 0, 0]);
+                        // SAFETY: the caller guarantees the target features.
                         xmm_crc_part = unsafe { _mm_xor_si128(xmm_crc_part, xmm_initial) };
                         init_crc = CRC32_INITIAL_VALUE;
                     }
 
                     if before.len() < 4 && !is_initial {
                         let xmm_t0 = xmm_crc_part;
+                        // SAFETY: with an initial CRC, the assertion above checked that `src` has
+                        // at least 64 bytes, so the 16 bytes at offset 16 are in bounds;
+                        // `_mm_loadu_si128` reads them without alignment requirements.
                         xmm_crc_part =
                             unsafe { _mm_loadu_si128((src.as_ptr() as *const __m128i).add(1)) };
 
+                        // SAFETY: the caller guarantees the target features.
                         unsafe { self.fold_step::<1>() };
 
+                        // SAFETY: the caller guarantees the target features.
                         self.fold[3] = unsafe { _mm_xor_si128(self.fold[3], xmm_t0) };
                         src = &src[16..];
                     }
                 }
 
+                // SAFETY: the caller guarantees the target features.
                 unsafe { self.partial_fold(xmm_crc_part, before.len()) };
 
                 src = &src[before.len()..];
             }
 
             #[cfg(feature = "vpclmulqdq")]
-            #[cfg(all(target_feature = "vpclmulqdq", target_feature = "avx512f"))]
-            if src.len() >= 256 {
+            if src.len() >= 256 && crate::cpu_features::is_enabled_vpclmulqdq() {
                 let n;
                 if COPY {
+                    // SAFETY: `is_enabled_vpclmulqdq()` checked the vpclmulqdq and avx512f
+                    // target features, `src` has at least 256 bytes, and `dst` as many as `src`.
                     n = unsafe { self.fold_16_vpclmulqdq_copy(dst, &mut src) };
                     dst = &mut dst[n..];
                 } else {
+                    // SAFETY: `is_enabled_vpclmulqdq()` checked the vpclmulqdq and avx512f
+                    // target features, and `src` has at least 256 bytes.
                     unsafe { self.fold_16_vpclmulqdq(dst, &mut src, &mut init_crc) };
                 }
             }
 
             while src.len() >= 64 {
+                // SAFETY: the caller guarantees the target features, and `src` is aligned to 16 bytes: it
+                // was already, or the prefix that `align_to` split off before it was consumed.
                 let n = unsafe { self.progress::<4, COPY>(dst, &mut src, &mut init_crc) };
                 dst = &mut dst[n..];
             }
 
             if src.len() >= 48 {
+                // SAFETY: as above.
                 let n = unsafe { self.progress::<3, COPY>(dst, &mut src, &mut init_crc) };
                 dst = &mut dst[n..];
             } else if src.len() >= 32 {
+                // SAFETY: as above.
                 let n = unsafe { self.progress::<2, COPY>(dst, &mut src, &mut init_crc) };
                 dst = &mut dst[n..];
             } else if src.len() >= 16 {
+                // SAFETY: as above.
                 let n = unsafe { self.progress::<1, COPY>(dst, &mut src, &mut init_crc) };
                 dst = &mut dst[n..];
             }
@@ -337,10 +404,11 @@ impl Accumulator {
 
         if !src.is_empty() {
             debug_assert!(src.len() <= 16);
+            // SAFETY: src and xmm_crc_part don't overlap. xmm_crc_part is statically
+            // guaranteed to be 16 bytes, and in earlier code we advanced the src slice such
+            // that it's less than 16 bytes. `partial_buf` has 16 bytes, and `dst` as many as
+            // `src`; the caller guarantees the target features.
             unsafe {
-                // SAFETY: src and xmm_crc_part don't overlap. xmm_crc_part is statically
-                // guaranteed to be 16 bytes, and in earlier code we advanced the src slice such
-                // that it's less than 16 bytes.
                 core::ptr::copy_nonoverlapping(
                     src.as_ptr(),
                     &mut xmm_crc_part as *mut _ as *mut u8,

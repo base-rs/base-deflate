@@ -1,3 +1,11 @@
+// Released under the zlib License.
+// Copyright, 2024, by Trifecta Tech Foundation.
+// Copyright, 2026, by Aelin Reidel.
+// Copyright, 2026, by Folkert de Vries.
+// Copyright, 2026, by Samuel Williams.
+
+// Altered from zlib-rs 0.6.10 for base-deflate; see `design/upstream.md`.
+
 use super::combine::{multmodp, x2nmodp};
 
 // The constants here are taken from the AArch64 implementation.
@@ -97,6 +105,8 @@ mod asm {
     ///
     /// [Loongson's documentation](https://loongson.github.io/LoongArch-Documentation/LoongArch-Vol1-EN.html#crc-check-instructions)
     pub fn crc_w_b_w(data: i8, mut crc: i32) -> i32 {
+        // SAFETY: `crc.w.b.w` only reads and writes the given registers, and it is part of the
+        // base integer instructions, so it needs no target feature.
         unsafe {
             core::arch::asm!(
                 "crc.w.b.w {crc}, {data}, {crc}",
@@ -112,6 +122,8 @@ mod asm {
     ///
     /// [Loongson's documentation](https://loongson.github.io/LoongArch-Documentation/LoongArch-Vol1-EN.html#crc-check-instructions)
     pub fn crc_w_h_w(data: i16, mut crc: i32) -> i32 {
+        // SAFETY: `crc.w.h.w` only reads and writes the given registers, and it is part of the
+        // base integer instructions, so it needs no target feature.
         unsafe {
             core::arch::asm!(
                 "crc.w.h.w {crc}, {data}, {crc}",
@@ -127,6 +139,8 @@ mod asm {
     ///
     /// [Loongson's documentation](https://loongson.github.io/LoongArch-Documentation/LoongArch-Vol1-EN.html#crc-check-instructions)
     pub fn crc_w_w_w(data: i32, mut crc: i32) -> i32 {
+        // SAFETY: `crc.w.w.w` only reads and writes the given registers, and it is part of the
+        // base integer instructions, so it needs no target feature.
         unsafe {
             core::arch::asm!(
                 "crc.w.w.w {crc}, {data}, {crc}",
@@ -142,6 +156,8 @@ mod asm {
     ///
     /// [Loongson's documentation](https://loongson.github.io/LoongArch-Documentation/LoongArch-Vol1-EN.html#crc-check-instructions)
     pub fn crc_w_d_w(data: i64, mut crc: i32) -> i32 {
+        // SAFETY: `crc.w.d.w` only reads and writes the given registers, and it is part of the
+        // base integer instructions, so it needs no target feature.
         unsafe {
             core::arch::asm!(
                 "crc.w.d.w {crc}, {data}, {crc}",
