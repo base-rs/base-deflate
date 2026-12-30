@@ -81,7 +81,7 @@ unsafe fn adler32_neon_internal(mut adler: u32, buf: &[u8]) -> u32 {
     // though there's no explicit aligned load instruction
     const _: () = assert!(core::mem::align_of::<uint8x16_t>() == 16);
     // SAFETY: every bit pattern of a `uint8x16_t` is valid, so its bytes can be read as one.
-    let (before, middle, after) = unsafe { buf.align_to::<uint8x16_t>() };
+    let (before, middle, after) = unsafe { crate::split_aligned::split_aligned::<uint8x16_t>(buf) };
 
     pair = handle_tail(pair, before);
 

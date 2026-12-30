@@ -39,10 +39,13 @@ impl<'a, T> WeakSliceMut<'a, T> {
         (self.ptr, self.len)
     }
 
-    pub(crate) fn as_slice(&self) -> &'a [T] {
+    // Upstream returns `&'a [T]`, which lets the shared slice outlive a later mutable borrow:
+    // https://github.com/trifectatechfoundation/zlib-rs/issues/661.
+    pub(crate) fn as_slice(&self) -> &[T] {
         // SAFETY: the constructor's caller guarantees that `ptr` and `len` satisfy the
         // requirements of `core::slice::from_raw_parts_mut`, which include those of
-        // `from_raw_parts`, for `'a`.
+        // `from_raw_parts`, for `'a`, and the result borrows `self`, so `as_mut_slice` can't run
+        // while it lives.
         unsafe { core::slice::from_raw_parts(self.ptr, self.len) }
     }
 

@@ -319,8 +319,8 @@ impl Accumulator {
                 dst[..src.len()].copy_from_slice(&partial_buf.0[..src.len()]);
             }
         } else {
-            // SAFETY: [u8; 16] can safely transmute into _m128i.
-            let (before, _, _) = unsafe { src.align_to::<__m128i>() };
+            // SAFETY: every bit pattern of 16 bytes is a valid `__m128i`.
+            let (before, _, _) = unsafe { crate::split_aligned::split_aligned::<__m128i>(src) };
 
             #[allow(unused_unsafe)] // because target features 1.1
             if !before.is_empty() {
@@ -381,8 +381,11 @@ impl Accumulator {
             }
 
             while src.len() >= 64 {
-                // SAFETY: the caller guarantees the target features, and `src` is aligned to 16 bytes: it
-                // was already, or the prefix that `align_to` split off before it was consumed.
+                // SAFETY: the caller guarantees the target features, and `src` is aligned to 16
+                // bytes: with at least 16 bytes, the prefix that `split_aligned` split off is
+                // exactly the distance to alignment, empty if `src` was aligned already, and it was
+                // consumed before this, along with the 16 more bytes the `before.len() < 4` branch
+                // takes and the whole 256-byte blocks the VPCLMULQDQ path takes.
                 let n = unsafe { self.progress::<4, COPY>(dst, &mut src, &mut init_crc) };
                 dst = &mut dst[n..];
             }

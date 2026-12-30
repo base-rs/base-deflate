@@ -334,16 +334,18 @@ mod test {
         // Without PCLMULQDQ nothing reads past the buffer, so there is nothing to check.
         #[cfg(target_arch = "x86_64")]
         crate::cpu_features::is_enabled_pclmulqdq().then(|| {
-            // At least 31 bytes, first clause of assert! in pclmulqdq.rs:252
+            // At least 31 bytes, the first clause of the first of the `assert!`s in `fold_help`
             let buf = [0u8; 31 + 16];
 
-            // Force the buffer to be unaligned, such that align_to produces a 1 byte prefix, so
-            // that we hit `before.len() < 4` of pclmulqdq.rs:287 and load an extra m128.
+            // Force the buffer to be unaligned, such that split_aligned would produce a 1 byte
+            // prefix, so that we would hit `before.len() < 4` in `fold_help` and load an extra
+            // m128. The second `assert!`, which wants 64 bytes with an initial CRC, now panics
+            // first, so the extra load isn't reached.
             let base = buf.as_ptr() as usize;
             let skip = (15usize.wrapping_sub(base % 16)) & 0xF;
             let buf = &buf[skip..][..31];
 
-            // Set initial nonzero, second part of the assert!() in pclmulqdq.rs:252.
+            // Set initial nonzero, the second clause of the first of the `assert!`s in `fold_help`.
             let mut fold = Crc32Fold::new_with_initial(1);
             fold.fold(buf, 1);
             let _ = fold.finish();

@@ -103,14 +103,14 @@ unsafe fn adler32_avx2_help(adler: u32, src: &[u8]) -> u32 {
         return adler;
     }
 
-    // SAFETY: [u8; 32] safely transmutes into __m256i.
-    let (before, middle, after) = unsafe { src.align_to::<__m256i>() };
+    // SAFETY: every bit pattern of 32 bytes is a valid `__m256i`.
+    let (before, middle, after) = unsafe { crate::split_aligned::split_aligned::<__m256i>(src) };
 
     let mut adler1 = (adler >> 16) & 0xffff;
     let mut adler0 = adler & 0xffff;
 
-    // `align_to` leaves fewer than 32 bytes, a vector's alignment, before the first vector, so
-    // zlib-ng's case for 32 or more can't happen.
+    // `split_aligned` leaves fewer than 32 bytes, a vector's alignment, before the first vector, so
+    // zlib-ng's case for 32 or more can't happen, and the sums of so few bytes can't overflow.
     debug_assert!(before.len() < 32);
     let adler = if before.len() < 16 {
         adler32_len_16(adler0, before, adler1)

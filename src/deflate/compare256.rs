@@ -37,7 +37,8 @@ pub fn compare256_quick_slice(src0: &[u8], src1: &[u8]) -> usize {
 
     // `neon::compare256` only returns after comparing 64 bytes, so check the first 16 here.
     // Little-endian, so the lowest set bit of the difference is in the first differing byte on
-    // either byte order.
+    // either byte order. Upstream reads them native-endian, which is wrong on big-endian aarch64:
+    // https://github.com/trifectatechfoundation/zlib-rs/issues/660.
     let a = u128::from_le_bytes(*src0.first_chunk().unwrap());
     let b = u128::from_le_bytes(*src1.first_chunk().unwrap());
 
