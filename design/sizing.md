@@ -25,6 +25,22 @@ Each part starts on a 64-byte boundary. `hash_bits` is `min(memory_level + 7, 16
 | 12, 5, 14 (WebSocket) | 65 KiB |
 | 12, 5, 12 | 41 KiB |
 
+### The defaults
+
+`CompressorOptions::default()` uses zlib's sizes: window 15, memory level 8, and a 15-bit hash table from `min(memory_level + 7, 16)`. That's 307 KiB per compressor. `DecompressorOptions::default()` has window 15, which is 46.4 KiB.
+
+The user decided on 2026-12-30 to keep these for 0.1.0. The reasons:
+
+- **zlib compatibility.** They are what zlib's users and other implementations expect.
+- **Ratio.** A 15-bit window gives the best ratio for HTTP bodies and files, where a compressor is short-lived or pooled.
+
+Callers bound by memory, such as WebSocket servers with thousands of long-lived contexts, pass their own options: base-http's WebSocket design plans a 12-bit window and memory level 5, and the 14-bit table measured below suits that window. The decompressor's window stays 15 in any case: gzip needs it, and a smaller default would refuse ordinary zlib streams.
+
+Measured on HTTP JSON and HTML documents and on chat-sized messages:
+
+- **A 12-bit window:** output was 13–30% larger.
+- **At a 15-bit window:** the memory level and the table's size changed the output by at most 0.3%. Smaller tables cost instructions, not ratio.
+
 ### The hash table
 
 The table's size is a power of two from 8 to 16 bits. The hash function, the insertion of strings and the match search need it on every byte they process, so a size read from the state on each use would cost about 3–5% more instructions than zlib-rs's constant. Instead, the compression functions take the size as a constant parameter and are compiled once for each size from 12 to 16 bits, and once with the size read at run time, for 8 to 11 bits, which are rare and small enough that the cost doesn't matter. Each call to the engine chooses the instance from the table's size once, by a `match` in `deflate::algorithm::dispatch`. Each instance adds about 15 KB of code, about 74 KB for the five.

@@ -42,17 +42,19 @@ impl<'a> SymBuf<'a> {
 
     /// Clears the buffer, resetting the filled region to empty.
     ///
-    /// The number of initialized bytes is not changed, and the contents of the buffer are not modified.
+    /// The contents of the buffer are not modified. Nothing reads past `filled`, and every push
+    /// writes all three bytes of its symbol, so the symbols of earlier blocks are never read.
     #[inline]
     pub fn clear(&mut self) {
-        self.buf.as_mut_slice().fill(0);
         self.filled = 0;
     }
 
     #[inline(always)]
     pub fn push_lit(&mut self, byte: u8) {
-        // NOTE: we rely on the buffer being zeroed here!
-        self.buf.as_mut_slice()[self.filled + 2] = byte;
+        // A literal has distance 0. Writing it here, rather than relying on the buffer being
+        // zeroed, lets `clear` leave the buffer alone: zlib-rs zeroes all of it on every block,
+        // `3 << (memory_level + 6)` bytes, which a small message flushed on its own pays each time.
+        self.buf.as_mut_slice()[self.filled..][..3].copy_from_slice(&[0, 0, byte]);
 
         self.filled += 3;
     }
@@ -87,5 +89,35 @@ impl<'a> SymBuf<'a> {
             buf: unsafe { WeakSliceMut::from_raw_parts_mut(ptr.cast(), 3 * lit_bufsize) },
             filled: 0,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A literal pushed where an earlier block's match was reads as a literal, not as that match.
+    #[test]
+    fn literals_overwrite_earlier_blocks() {
+        let mut storage = [[0xaa_u8; 3]; 4];
+        // SAFETY: `storage` holds 4 initialised symbols and outlives `buffer`, which is the only
+        // reference to it while it lives.
+        let mut buffer = unsafe { SymBuf::from_raw_parts(storage.as_mut_ptr(), storage.len()) };
+        buffer.push_dist(0x1234, 7);
+        buffer.push_dist(0x0102, 3);
+        assert_eq!(
+            buffer.iter().collect::<Vec<_>>(),
+            [(0x1234, 7), (0x0102, 3)]
+        );
+
+        buffer.clear();
+        assert!(buffer.is_empty());
+        buffer.push_lit(b'x');
+        buffer.push_dist(0x0004, 9);
+        buffer.push_lit(b'y');
+        assert_eq!(
+            buffer.iter().collect::<Vec<_>>(),
+            [(0, b'x'), (4, 9), (0, b'y')]
+        );
     }
 }
