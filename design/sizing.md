@@ -29,12 +29,12 @@ Each part starts on a 64-byte boundary. `hash_bits` is `min(memory_level + 7, 16
 
 `CompressorOptions::default()` uses zlib's sizes: window 15, memory level 8, and a 15-bit hash table from `min(memory_level + 7, 16)`. That's 307 KiB per compressor. `DecompressorOptions::default()` has window 15, which is 46.4 KiB.
 
-The user decided on 2026-12-30 to keep these for 0.1.0, for two reasons:
+The user decided on 2026-12-30 to keep these for 0.1.0. The reasons:
 
 - **zlib compatibility.** They are what zlib's users and other implementations expect.
 - **Ratio.** A 15-bit window gives the best ratio for HTTP bodies and files, where a compressor is short-lived or pooled.
 
-Callers bound by memory, such as WebSocket servers with thousands of long-lived contexts, pass their own options, as base-http does with 12, 5 and 14. The decompressor's window stays 15 in any case: gzip needs it, and a smaller default would refuse ordinary zlib streams.
+Callers bound by memory, such as WebSocket servers with thousands of long-lived contexts, pass their own options: base-http's WebSocket design plans a 12-bit window and memory level 5, and the 14-bit table measured below suits that window. The decompressor's window stays 15 in any case: gzip needs it, and a smaller default would refuse ordinary zlib streams.
 
 Measured on HTTP JSON and HTML documents and on chat-sized messages:
 
