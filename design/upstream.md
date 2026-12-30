@@ -59,6 +59,19 @@ To bring in upstream changes:
 
 `.contributors.toml`'s `history` stays at `ead6f42`: cherry-picked commits are new commits, and count as the zlib origin's work only when they change only its files, which bake-license works out itself.
 
+## Later
+
+- **Before base-deflate's 0.2.0, clean up clones that track upstream.**
+  - **The clash:** `git fetch upstream` brings zlib-rs's tags, `v0.2.0` to `v0.6.10`. They share names with base-deflate's own release tags from 0.2.0 on, and Git keeps a local tag rather than overwrite it with one fetched from `origin`.
+  - **The effect:** a release task run in such a clone finds zlib-rs's `v0.2.0` where base-deflate's should be. It ignores that tag, which comes before `notes-since`, so it starts the next release's notes too early, and CI's `releases:verify` refuses the release pull request.
+  - **The fix,** in each such clone: stop fetching upstream's tags, delete the `v*` tags, then fetch base-deflate's own again.
+
+    ```sh
+    git config remote.upstream.tagOpt --no-tags
+    git tag -l 'v*' | xargs git tag -d
+    git fetch origin --tags
+    ```
+
 ## Last upstream commit
 
 `ead6f425b038de4a274cc51efafa9a968c5cc6cd`, zlib-rs 0.6.10. No later upstream commit has been taken.

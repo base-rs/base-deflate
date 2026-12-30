@@ -56,3 +56,8 @@ resolver = "3"
 
 [workspace.metadata.bake]
 manifest = "bake/Cargo.toml"
+
+# The release notes start after the commit that turned the zlib-rs history into this repository.
+# Keep this after the first release: without it, zlib-rs's tags would bound the notes again.
+[workspace.metadata.bake.release]
+notes-since = "23d0eb5fda7d333c8dd346f8078bf7f7b7a21832"
