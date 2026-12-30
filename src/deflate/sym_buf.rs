@@ -53,7 +53,7 @@ impl<'a> SymBuf<'a> {
     pub fn push_lit(&mut self, byte: u8) {
         // A literal has distance 0. Writing it here, rather than relying on the buffer being
         // zeroed, lets `clear` leave the buffer alone: zlib-rs zeroes all of it on every block,
-        // which costs a message flushed on its own more than compressing it.
+        // `3 << (memory_level + 6)` bytes, which a small message flushed on its own pays each time.
         self.buf.as_mut_slice()[self.filled..][..3].copy_from_slice(&[0, 0, byte]);
 
         self.filled += 3;
