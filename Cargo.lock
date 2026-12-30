@@ -59,9 +59,9 @@ dependencies = [
 
 [[package]]
 name = "bake-cargo"
-version = "0.16.1"
+version = "0.16.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b8accb0f53c9556397e35ff3f4bebb35ecfec6e622bc25a0c36a83142037c070"
+checksum = "5d13f07f675a7c0cb65070e7ffcf5ff423a77f59e9057e636bb28a798a2a23d5"
 dependencies = [
  "bake",
  "bake-license",
@@ -124,9 +124,9 @@ dependencies = [
 
 [[package]]
 name = "bake-releases"
-version = "0.3.15"
+version = "0.3.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5085fa7a69fb99884dd7a01e9b90062ebcb7fa38f6975d4812885928478dd638"
+checksum = "814a171063aead759ffcad3060af5cfcf4d19faa04451d548aecd0edf0c290a0"
 dependencies = [
  "bake",
  "base-markdown",
